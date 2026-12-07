@@ -66,6 +66,7 @@ class AuthGate extends StatelessWidget {
           auth: (authController.repository as FirebaseAuthRepository).auth,
           uid: authController.session!.uid,
           signOut: authController.signOut,
+          localeController: localeController,
           account: AccountScreen(
             session: authController.session!,
             authController: authController,

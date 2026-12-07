@@ -321,3 +321,179 @@ test('applications require paired writes; enforce intake, ownership and uniquene
  await assertSucceeds(getDocs(query(collection(db(org),'applications'),where('ownerOrgUid','==',org),where('jobId','==',id))));
  await assertFails(getDoc(doc(db('outsider'),'applications',appId)));
 });
+
+test('student can update catalog skills, categories, and timetable sessions', async () => {
+  await assertSucceeds(updateDoc(userDoc('profile-owner'), {
+    skillIds: ['event_crew', 'photography'],
+    preferredCategoryIds: ['campus_event'],
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(userDoc('approved-organiser'), {
+    skillIds: ['event_crew'],
+    updatedAt: serverTimestamp(),
+  }));
+
+  const studentDb = env.authenticatedContext('profile-owner', {email_verified: true}).firestore();
+  const orgDb = env.authenticatedContext('approved-organiser', {email_verified: true}).firestore();
+  const metaRef = doc(studentDb, 'timetables', 'profile-owner');
+  const sessionRef = doc(studentDb, 'timetables', 'profile-owner', 'class_sessions', 'bit34103');
+
+  await assertSucceeds(setDoc(metaRef, { confirmed: true, updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(orgDb, 'timetables', 'profile-owner')));
+  await assertFails(setDoc(doc(orgDb, 'timetables', 'approved-organiser'), {
+    confirmed: true, updatedAt: serverTimestamp(),
+  }));
+
+  await assertFails(setDoc(sessionRef, {
+    courseCode: 'BIT34103', title: 'Mobile Dev', dayOfWeek: 1,
+    startMinute: 600, endMinute: 480, location: 'FSKTM', updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(sessionRef, {
+    courseCode: 'BIT34103', title: 'Mobile Dev', dayOfWeek: 1,
+    startMinute: 480, endMinute: 600, location: 'FSKTM', updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(deleteDoc(sessionRef));
+});
+
+test('organiser job lifecycle: catalog fields, draft delete, accept/reject decisions, and close job', async () => {
+  const { writeBatch } = require('firebase/firestore');
+  const id = require('node:crypto').randomUUID();
+  const orgUid = 'lifecycle-org-' + id;
+  const s1 = 'lifecycle-s1-' + id;
+  const s2 = 'lifecycle-s2-' + id;
+  const db = (u) => env.authenticatedContext(u, {email_verified: true}).firestore();
+
+  await assertSucceeds(setDoc(userDoc(orgUid), profile('organization')));
+  await assertSucceeds(setDoc(userDoc(s1), profile('individual')));
+  await assertSucceeds(setDoc(userDoc(s2), profile('individual')));
+  await env.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), 'organization_requests', orgUid), {status: 'approved'})
+  );
+
+  const orgDb = db(orgUid);
+  const tempDraft = doc(orgDb, 'jobs', 'temp-' + id);
+  const day = new Date(Date.now() + 3 * 86400000);
+  day.setUTCHours(2, 0, 0, 0);
+  const baseDraft = {
+    ownerOrgUid: orgUid, status: 'draft', title: 'Event Marshal', description: 'Stadium gate',
+    venue: 'Stadium UTHM', venueId: 'stadium_uthm', categoryId: 'campus_event',
+    requiredSkillIds: ['event_crew'], organizerName: 'MPP UTHM',
+    payBasis: 'shift', payAmountSen: 5000, currency: 'MYR', requiredCount: 1,
+    applicantCount: 0, acceptedCount: 0, revision: 1, updatedAt: serverTimestamp(),
+    startsAt: Timestamp.fromDate(day), endsAt: Timestamp.fromMillis(+day + 7200000),
+    deadlineAt: Timestamp.fromMillis(+day - 3600000),
+  };
+
+  await assertSucceeds(setDoc(tempDraft, baseDraft));
+  await assertSucceeds(deleteDoc(tempDraft));
+
+  const liveJob = doc(orgDb, 'jobs', 'live-' + id);
+  await assertSucceeds(setDoc(liveJob, baseDraft));
+  const month = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
+  const pubBatch = writeBatch(orgDb);
+  pubBatch.update(liveJob, {
+    status: 'open', isPremiumSnapshot: false, revision: 2,
+    publishedAt: serverTimestamp(), updatedAt: serverTimestamp(), publishedMonthKey: month,
+  });
+  pubBatch.set(doc(orgDb, 'monthly_usage', orgUid, 'months', month), {
+    count: 1, jobId: liveJob.id, updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(pubBatch.commit());
+  await assertFails(deleteDoc(liveJob));
+
+  // Both students apply
+  for (const [idx, sid] of [[1, s1], [2, s2]]) {
+    const sDb = db(sid);
+    const b = writeBatch(sDb);
+    b.set(doc(sDb, 'applications', `${liveJob.id}_${sid}`), {
+      jobId: liveJob.id, jobTitle: 'Event Marshal', studentId: sid, ownerOrgUid: orgUid,
+      displayName: 'Test User', skillIds: [], selectedExperienceSnapshot: [],
+      status: 'pending', submittedAt: serverTimestamp(),
+    });
+    b.update(doc(sDb, 'jobs', liveJob.id), { applicantCount: idx });
+    await assertSucceeds(b.commit());
+  }
+
+  // Reject s2 without changing acceptedCount
+  await assertSucceeds(updateDoc(doc(orgDb, 'applications', `${liveJob.id}_${s2}`), {
+    status: 'rejected', decidedAt: serverTimestamp(),
+  }));
+
+  // Unpaired acceptedCount increment fails
+  await assertFails(updateDoc(liveJob, {
+    acceptedCount: 1, lastAcceptedStudentId: s1, updatedAt: serverTimestamp(),
+  }));
+
+  // Paired accept s1 succeeds
+  const acceptBatch = writeBatch(orgDb);
+  acceptBatch.update(doc(orgDb, 'applications', `${liveJob.id}_${s1}`), {
+    status: 'accepted', decidedAt: serverTimestamp(),
+  });
+  acceptBatch.update(liveJob, {
+    acceptedCount: 1, lastAcceptedStudentId: s1, updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(acceptBatch.commit());
+
+  // Close open job
+  await assertSucceeds(updateDoc(liveJob, {
+    status: 'closed', closedAt: serverTimestamp(), updatedAt: serverTimestamp(), revision: 3,
+  }));
+});
+
+test('mock premium order atomically unlocks 30/month quota and prevents forgery', async () => {
+  const { writeBatch } = require('firebase/firestore');
+  const uid = 'prem-org-' + require('node:crypto').randomUUID();
+  const orgDb = env.authenticatedContext(uid, {email_verified: true}).firestore();
+  await assertSucceeds(setDoc(userDoc(uid), profile('organization')));
+  await env.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), 'organization_requests', uid), {status: 'approved'})
+  );
+
+  const planRef = doc(orgDb, 'organiser_plans', uid);
+  const orderId = 'order-' + uid;
+  const orderRef = doc(orgDb, 'demo_orders', orderId);
+  const expiresAt = Timestamp.fromMillis(Date.now() + 30 * 86400000);
+
+  // Cannot create plan without paired demo_order
+  await assertFails(setDoc(planRef, {
+    ownerOrgUid: uid, tier: 'premium', monthlyQuota: 30, lastOrderId: orderId,
+    startsAt: serverTimestamp(), expiresAt, updatedAt: serverTimestamp(),
+  }));
+
+  // Paired mock checkout succeeds
+  const checkout = writeBatch(orgDb);
+  checkout.set(orderRef, {
+    ownerOrgUid: uid, planId: 'organiser_premium_30d', amountSen: 990, currency: 'MYR',
+    paymentMethod: 'fpx_demo', status: 'simulated_paid', isDemo: true, createdAt: serverTimestamp(),
+  });
+  checkout.set(planRef, {
+    ownerOrgUid: uid, tier: 'premium', monthlyQuota: 30, lastOrderId: orderId,
+    startsAt: serverTimestamp(), expiresAt, updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(checkout.commit());
+
+  // Publishing 11th job in the same month now succeeds (30/month Premium quota)
+  const month = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
+  await env.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), 'monthly_usage', uid, 'months', month), {count: 10})
+  );
+  const day = new Date(Date.now() + 3 * 86400000);
+  day.setUTCHours(2, 0, 0, 0);
+  const job11 = doc(orgDb, 'jobs', 'eleventh-' + uid);
+  await assertSucceeds(setDoc(job11, {
+    ownerOrgUid: uid, status: 'draft', title: 'Convocation Crew', description: 'DSI',
+    venue: 'DSI', payBasis: 'shift', payAmountSen: 7000, currency: 'MYR', requiredCount: 4,
+    applicantCount: 0, acceptedCount: 0, revision: 1, updatedAt: serverTimestamp(),
+    startsAt: Timestamp.fromDate(day), endsAt: Timestamp.fromMillis(+day + 7200000),
+    deadlineAt: Timestamp.fromMillis(+day - 3600000),
+  }));
+  const pub11 = writeBatch(orgDb);
+  pub11.update(job11, {
+    status: 'open', isPremiumSnapshot: true, revision: 2,
+    publishedAt: serverTimestamp(), updatedAt: serverTimestamp(), publishedMonthKey: month,
+  });
+  pub11.set(doc(orgDb, 'monthly_usage', uid, 'months', month), {
+    count: 11, jobId: job11.id, updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(pub11.commit());
+});

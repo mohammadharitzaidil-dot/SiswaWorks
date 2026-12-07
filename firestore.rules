@@ -1,10 +1,175 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model (SiswaWorks)
+// ===============================================================
+//
+// 1. Collection: signup_intents/{uid}
+//    - accountType: 'individual' | 'organization' (required, immutable)
+//
+// 2. Collection: users/{uid} (Owner-only private profile)
+//    - displayName: string (required, trimmed, 0..80 on create, 1..80 on update)
+//    - accountType: 'individual' | 'organization' (required, immutable)
+//    - skillIds: list<string> (required, <= 12 items from shared UTHM skill catalog)
+//    - preferredCategoryIds: list<string> (required, <= 8 items from shared category catalog)
+//    - createdAt: timestamp (required, immutable, == request.time on create)
+//    - updatedAt: timestamp (required, == request.time)
+//
+// 3. Collection: admins/{uid}
+//    - role: 'organizationReviewer' (read-only by owner, server-provisioned only)
+//
+// 4. Collection: organization_requests/{uid} & subcollection documents/evidence
+//    - officialName, organizationType, affiliation, representativeName, representativePosition: string (<= 160)
+//    - status: 'draft' | 'pending' | 'approved' | 'rejected'
+//    - revision: int (monotonic +1)
+//    - evidenceName: optional string (<= 200), content: PDF bytes (<= 900 KB)
+//
+// 5. Collection: timetables/{uid} & subcollection class_sessions/{sessionId}
+//    - timetables/{uid}: { confirmed: bool, updatedAt: timestamp }
+//    - class_sessions/{sessionId}: { courseCode: string(1..24), title: string(1..120),
+//      dayOfWeek: int(1..7), startMinute: int(0..1439), endMinute: int(1..1440),
+//      location: string(0..120), updatedAt: timestamp }
+//
+// 6. Collection: jobs/{id}
+//    - Core required: ownerOrgUid, status ('draft'|'open'|'closed'), title (<=160),
+//      description (<=2000), venue (<=240), payAmountSen (int>=0), payBasis ('hour'|'shift'),
+//      currency ('MYR'), requiredCount (int>0, <=500), startsAt, endsAt, deadlineAt,
+//      revision, updatedAt, acceptedCount, applicantCount
+//    - Optional catalog/lifecycle fields: venueId, categoryId, requiredSkillIds,
+//      organizerName (<=160), isPremiumSnapshot (bool), publishedAt, publishedMonthKey,
+//      closedAt, lastAcceptedStudentId
+//
+// 7. Collection: applications/{jobId_studentUid}
+//    - jobId, studentId, ownerOrgUid, jobTitle, displayName, skillIds,
+//      selectedExperienceSnapshot, status ('pending'|'accepted'|'rejected'),
+//      submittedAt, decidedAt (optional on decision)
+//
+// 8. Collection: monthly_usage/{uid}/months/{YYYY-MM}
+//    - count: int (1..10 Free or 1..30 active Premium), jobId: string, updatedAt: timestamp
+//
+// 9. Collection: demo_orders/{orderId} & organiser_plans/{uid}
+//    - demo_orders: simulated academic e-commerce receipt (RM 9.90 / 990 sen, immutable)
+//    - organiser_plans: active 30-day 'premium' plan (zero PII, paired with demo_orders)
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner(uid) {
-      return request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true;
+
+    // ===============================================================
+    // Helper Functions & Shared Catalogs
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
     }
+
+    function isVerifiedUser() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function allowedVenueIds() {
+      return [
+        'perpustakaan_ta', 'dsi', 'dtmi', 'fsktm', 'fkaab',
+        'stadium_uthm', 'dataran_kawad', 'arkid_g3',
+        'pusat_kesihatan', 'pagoh_campus'
+      ];
+    }
+
+    function allowedCategoryIds() {
+      return [
+        'campus_event', 'academic_support', 'admin_office',
+        'fnb_hospitality', 'media_creative', 'logistics_setup',
+        'it_technical', 'community_outreach'
+      ];
+    }
+
+    function allowedSkillIds() {
+      return [
+        'communication', 'customer_service', 'registration', 'event_crew',
+        'photography', 'multimedia_av', 'data_entry', 'tutoring',
+        'food_handling', 'logistics', 'social_media', 'first_aid'
+      ];
+    }
+
+    function validSkillList(skills) {
+      return skills is list
+        && skills.size() <= 12
+        && skills.hasOnly(allowedSkillIds());
+    }
+
+    function validCategoryList(categories) {
+      return categories is list
+        && categories.size() <= 8
+        && categories.hasOnly(allowedCategoryIds());
+    }
+
+    function member(kind) {
+      return isVerifiedUser()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == kind;
+    }
+
+    function orgActive(uid) {
+      return get(/databases/$(database)/documents/organization_requests/$(uid)).data.status == 'approved';
+    }
+
+    function reviewer() {
+      return isVerifiedUser()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == 'individual'
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'organizationReviewer';
+    }
+
+    function monthlyKey(t) {
+      let local = t + duration.value(8, 'h');
+      return string(local.year()) + '-' + (local.month() < 10 ? '0' : '') + string(local.month());
+    }
+
+    function hasActivePremium(uid) {
+      let plan = /databases/$(database)/documents/organiser_plans/$(uid);
+      return exists(plan)
+        && get(plan).data.tier == 'premium'
+        && get(plan).data.startsAt <= request.time
+        && get(plan).data.expiresAt > request.time;
+    }
+
+    function quota(uid) {
+      return hasActivePremium(uid) ? 30 : 10;
+    }
+
+    function usagePath(uid, key) {
+      return /databases/$(database)/documents/monthly_usage/$(uid)/months/$(key);
+    }
+
+    function usageValid(uid, key, job) {
+      let path = usagePath(uid, key);
+      let after = getAfter(path).data;
+      return after.jobId == job
+        && after.updatedAt == request.time
+        && after.count == (exists(path) ? get(path).data.count + 1 : 1)
+        && after.count <= quota(uid);
+    }
+
+    function intakeOpen(job) {
+      return job.status == 'open'
+        && request.time < job.deadlineAt
+        && request.time < job.startsAt
+        && job.acceptedCount < job.requiredCount;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
 
     function validProfile(data) {
       let fields = [
@@ -12,27 +177,145 @@ service cloud.firestore {
         'skillIds', 'preferredCategoryIds',
         'createdAt', 'updatedAt'
       ];
-
-      return data.keys().hasAll(fields)
-        && data.keys().hasOnly(fields)
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
         && data.displayName is string
         && data.displayName.size() >= 0
         && data.displayName.size() <= 80
         && data.displayName == data.displayName.trim()
         && data.accountType in ['individual', 'organization']
-        
-        && data.skillIds is list
-        && data.preferredCategoryIds is list
+        && validSkillList(data.skillIds)
+        && validCategoryList(data.preferredCategoryIds)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidTimetableMeta(data) {
+      let fields = ['confirmed', 'updatedAt'];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && data.confirmed is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidClassSession(data) {
+      let fields = [
+        'courseCode', 'title', 'dayOfWeek',
+        'startMinute', 'endMinute', 'location', 'updatedAt'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && data.courseCode is string
+        && data.courseCode == data.courseCode.trim()
+        && data.courseCode.size() >= 1
+        && data.courseCode.size() <= 24
+        && data.title is string
+        && data.title == data.title.trim()
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.dayOfWeek is int
+        && data.dayOfWeek >= 1
+        && data.dayOfWeek <= 7
+        && data.startMinute is int
+        && data.startMinute >= 0
+        && data.startMinute < 1440
+        && data.endMinute is int
+        && data.endMinute > 0
+        && data.endMinute <= 1440
+        && data.startMinute < data.endMinute
+        && data.location is string
+        && data.location.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
+    function jobDraft(d) {
+      let requiredCore = [
+        'ownerOrgUid', 'status', 'title', 'description', 'venue',
+        'payAmountSen', 'payBasis', 'currency', 'requiredCount',
+        'startsAt', 'endsAt', 'deadlineAt', 'revision', 'updatedAt',
+        'acceptedCount', 'applicantCount'
+      ];
+      let allowedAll = [
+        'ownerOrgUid', 'status', 'title', 'description', 'venue',
+        'venueId', 'categoryId', 'requiredSkillIds', 'organizerName',
+        'payAmountSen', 'payBasis', 'currency', 'requiredCount',
+        'startsAt', 'endsAt', 'deadlineAt', 'revision', 'updatedAt',
+        'acceptedCount', 'applicantCount'
+      ];
+      return hasRequiredFields(d, requiredCore)
+        && hasOnlyAllowedFields(d, allowedAll)
+        && d.ownerOrgUid == request.auth.uid
+        && d.status == 'draft'
+        && d.updatedAt == request.time
+        && d.title is string && d.title.size() <= 160
+        && d.description is string && d.description.size() <= 2000
+        && d.venue is string && d.venue.size() <= 240
+        && (!('venueId' in d) || d.venueId == null || d.venueId in allowedVenueIds())
+        && (!('categoryId' in d) || d.categoryId == null || d.categoryId in allowedCategoryIds())
+        && (!('requiredSkillIds' in d) || validSkillList(d.requiredSkillIds))
+        && (!('organizerName' in d) || (d.organizerName is string && d.organizerName.size() <= 160))
+        && d.payAmountSen is int && d.payAmountSen >= 0 && d.payAmountSen <= 1000000000
+        && d.payBasis in ['hour', 'shift']
+        && d.currency == 'MYR'
+        && d.requiredCount is int && d.requiredCount > 0 && d.requiredCount <= 500
+        && (d.startsAt == null || d.startsAt is timestamp)
+        && (d.endsAt == null || d.endsAt is timestamp)
+        && (d.deadlineAt == null || d.deadlineAt is timestamp)
+        && d.acceptedCount == 0
+        && d.applicantCount == 0;
+    }
+
+    function isValidDemoOrder(d) {
+      let fields = [
+        'ownerOrgUid', 'planId', 'amountSen', 'currency',
+        'paymentMethod', 'status', 'isDemo', 'createdAt'
+      ];
+      return hasRequiredFields(d, fields)
+        && hasOnlyAllowedFields(d, fields)
+        && d.ownerOrgUid == request.auth.uid
+        && d.planId == 'organiser_premium_30d'
+        && d.amountSen == 990
+        && d.currency == 'MYR'
+        && d.paymentMethod in ['fpx_demo', 'siswapay_demo', 'card_demo']
+        && d.status == 'simulated_paid'
+        && d.isDemo == true
+        && d.createdAt == request.time;
+    }
+
+    function isValidOrganiserPlan(uid, d) {
+      let fields = [
+        'ownerOrgUid', 'tier', 'monthlyQuota',
+        'lastOrderId', 'startsAt', 'expiresAt', 'updatedAt'
+      ];
+      let orderPath = /databases/$(database)/documents/demo_orders/$(d.lastOrderId);
+      return hasRequiredFields(d, fields)
+        && hasOnlyAllowedFields(d, fields)
+        && d.ownerOrgUid == uid
+        && d.tier == 'premium'
+        && d.monthlyQuota == 30
+        && d.lastOrderId is string
+        && d.lastOrderId.size() > 0
+        && d.lastOrderId.size() <= 128
+        && d.startsAt == request.time
+        && d.updatedAt == request.time
+        && d.expiresAt is timestamp
+        && d.expiresAt > request.time
+        && d.expiresAt <= request.time + duration.value(31, 'd')
+        && !exists(orderPath)
+        && getAfter(orderPath).data.ownerOrgUid == uid
+        && getAfter(orderPath).data.status == 'simulated_paid';
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
     match /signup_intents/{uid} {
-      allow get: if request.auth != null && request.auth.uid == uid;
-      allow create: if request.auth != null && request.auth.uid == uid
+      allow get: if isAuthenticated() && request.auth.uid == uid;
+      allow create: if isAuthenticated() && request.auth.uid == uid
         && request.auth.token.firebase.sign_in_provider == 'password'
         && !exists(/databases/$(database)/documents/users/$(uid))
-        && request.resource.data.keys().hasOnly(['accountType'])
+        && hasOnlyAllowedFields(request.resource.data, ['accountType'])
         && request.resource.data.accountType in ['individual', 'organization'];
     }
 
@@ -44,35 +327,35 @@ service cloud.firestore {
         && validProfile(request.resource.data)
         && (!exists(/databases/$(database)/documents/signup_intents/$(uid))
           || get(/databases/$(database)/documents/signup_intents/$(uid)).data.accountType == request.resource.data.accountType)
-        
         && request.resource.data.skillIds == []
         && request.resource.data.preferredCategoryIds == []
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      // Initial phase: users may edit their name only.
-      // Skills/categories will use the agreed shared catalog later.
       allow update: if isOwner(uid)
         && validProfile(request.resource.data)
         && request.resource.data.displayName.size() > 0
         && request.resource.data.diff(resource.data)
-          .affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          .affectedKeys().hasOnly(['displayName', 'skillIds', 'preferredCategoryIds', 'updatedAt'])
+        && (resource.data.accountType == 'individual'
+          || (request.resource.data.skillIds == resource.data.skillIds
+            && request.resource.data.preferredCategoryIds == resource.data.preferredCategoryIds))
         && request.resource.data.updatedAt == request.time;
 
       allow delete: if false;
     }
 
-    match /admins/{uid} { allow get: if isOwner(uid); }
-    function reviewer() {
-      return request.auth != null && request.auth.token.email_verified == true
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == 'individual'
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'organizationReviewer';
+    match /admins/{uid} {
+      allow get: if isOwner(uid);
     }
+
     match /organization_requests/{uid} {
       function ownsOrganization() {
         return isOwner(uid) && get(/databases/$(database)/documents/users/$(uid)).data.accountType == 'organization';
       }
-      function textField(value) { return value is string && value.size() <= 160; }
+      function textField(value) {
+        return value is string && value.size() <= 160;
+      }
       function validDraft(d) {
         return d.keys().hasOnly(['officialName','organizationType','affiliation','representativeName','representativePosition','revision','status','updatedAt','evidenceName','submittedAt'])
           && textField(d.officialName) && textField(d.organizationType) && textField(d.affiliation)
@@ -85,7 +368,7 @@ service cloud.firestore {
           && d.revision is int && d.updatedAt == request.time;
       }
       match /documents/evidence {
-        allow get: if ownsOrganization() || (reviewer() && get(/databases/$(database)/documents/organization_requests/$(uid)).data.status == "pending");
+        allow get: if ownsOrganization() || (reviewer() && get(/databases/$(database)/documents/organization_requests/$(uid)).data.status == 'pending');
         allow create, update: if ownsOrganization()
           && request.resource.data.keys().hasOnly(['name','content','revision'])
           && (!exists(/databases/$(database)/documents/organization_requests/$(uid)) || get(/databases/$(database)/documents/organization_requests/$(uid)).data.status in ['draft','rejected'])
@@ -102,91 +385,209 @@ service cloud.firestore {
       allow update: if reviewer() && request.auth.uid != uid && resource.data.status == 'pending'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','revision','updatedAt','reviewedAt','reviewedBy','rejectionReason'])
         && request.resource.data.reviewedBy == request.auth.uid && request.resource.data.reviewedAt == request.time
-        && request.resource.data.updatedAt == request.time && request.resource.data.revision == resource.data.revision+1
+        && request.resource.data.updatedAt == request.time && request.resource.data.revision == resource.data.revision + 1
         && ((request.resource.data.status == 'approved' && request.resource.data.rejectionReason == '') ||
             (request.resource.data.status == 'rejected' && request.resource.data.rejectionReason is string && request.resource.data.rejectionReason.trim().size() > 0 && request.resource.data.rejectionReason.size() <= 500));
       allow create: if ownsOrganization() && validDraft(request.resource.data) && request.resource.data.revision == 1;
-      allow update: if ownsOrganization() && (resource.data.status in ['draft','rejected'] || (resource.data.status == 'pending' && request.resource.data.status == 'draft' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','submittedAt','updatedAt','revision']))) && validDraft(request.resource.data)
+      allow update: if ownsOrganization()
+        && (resource.data.status in ['draft','rejected']
+          || (resource.data.status == 'pending' && request.resource.data.status == 'draft'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','submittedAt','updatedAt','revision'])))
+        && validDraft(request.resource.data)
         && request.resource.data.revision == resource.data.revision + 1;
     }
-    function monthlyKey(t) {
-      let local = t + duration.value(8,'h');
-      return string(local.year()) + '-' + (local.month()<10 ? '0' : '') + string(local.month());
+
+    match /timetables/{uid} {
+      allow read: if isOwner(uid) && member('individual');
+      allow create, update: if isOwner(uid)
+        && member('individual')
+        && isValidTimetableMeta(request.resource.data);
+      allow delete: if false;
+
+      match /class_sessions/{sessionId} {
+        allow read: if isOwner(uid) && member('individual');
+        allow create, update: if isOwner(uid)
+          && member('individual')
+          && isValidClassSession(request.resource.data);
+        allow delete: if isOwner(uid) && member('individual');
+      }
     }
-    function member(kind) {
-      return request.auth != null && request.auth.token.email_verified == true
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == kind;
-    }
-    function orgActive(uid) {
-      return get(/databases/$(database)/documents/organization_requests/$(uid)).data.status == 'approved';
-    }
-    function jobDraft(d) {
-      return d.keys().hasOnly(['ownerOrgUid','status','title','description','venue','payAmountSen','payBasis','currency','requiredCount','startsAt','endsAt','deadlineAt','revision','updatedAt','acceptedCount','applicantCount'])
-        && d.ownerOrgUid == request.auth.uid && d.status == 'draft' && d.updatedAt == request.time
-        && d.title is string && d.title.size()<=160 && d.description is string && d.description.size()<=2000
-        && d.venue is string && d.venue.size()<=240 && d.payAmountSen is int && d.payAmountSen>=0
-        && d.payBasis in ['hour','shift'] && d.currency=='MYR' && d.requiredCount is int && d.requiredCount>0
-        && (d.startsAt==null || d.startsAt is timestamp) && (d.endsAt==null || d.endsAt is timestamp)
-        && (d.deadlineAt==null || d.deadlineAt is timestamp) && d.acceptedCount==0 && d.applicantCount==0;
-    }
-    function usagePath(uid,key) {return /databases/$(database)/documents/monthly_usage/$(uid)/months/$(key);}
-    function quota(uid) {
-      let plan=/databases/$(database)/documents/organiser_plans/$(uid);
-      return exists(plan) && get(plan).data.tier=='premium' && get(plan).data.startsAt<=request.time && get(plan).data.expiresAt>request.time ? 30 : 10;
-    }
-    function usageValid(uid,key,job) {
-      let path=usagePath(uid,key);
-      let after=getAfter(path).data;
-      return after.jobId==job && after.updatedAt==request.time && after.count==(exists(path)?get(path).data.count+1:1) && after.count<=quota(uid);
-    }
-    function intakeOpen(job) {
-      return job.status=='open' && request.time<job.deadlineAt && request.time<job.startsAt && job.acceptedCount<job.requiredCount;
-    }
+
     match /applications/{id} {
-      allow get: if member('individual') && (resource==null || resource.data.studentId==request.auth.uid)
-        || member('organization') && resource.data.ownerOrgUid==request.auth.uid;
-      allow list: if member('individual') && resource.data.studentId==request.auth.uid
-        || member('organization') && resource.data.ownerOrgUid==request.auth.uid;
+      allow get: if (member('individual') && (resource == null || resource.data.studentId == request.auth.uid))
+        || (member('organization') && resource.data.ownerOrgUid == request.auth.uid);
+      allow list: if (member('individual') && resource.data.studentId == request.auth.uid)
+        || (member('organization') && resource.data.ownerOrgUid == request.auth.uid);
+
       function validApplication(d) {
-        let jobPath=/databases/$(database)/documents/jobs/$(d.jobId);
-        let job=get(jobPath).data;
-        let profile=get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+        let jobPath = /databases/$(database)/documents/jobs/$(d.jobId);
+        let job = get(jobPath).data;
+        let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
         return d.keys().hasOnly(['jobId','studentId','ownerOrgUid','jobTitle','displayName','skillIds','selectedExperienceSnapshot','status','submittedAt'])
-          && id==d.jobId+'_'+request.auth.uid && d.studentId==request.auth.uid && d.ownerOrgUid==job.ownerOrgUid
-          && d.status=='pending' && d.submittedAt==request.time && d.jobTitle==job.title && d.displayName==profile.displayName
-          && d.skillIds==profile.get('skillIds',[]) && d.selectedExperienceSnapshot==[] && intakeOpen(job)
-          && getAfter(jobPath).data.applicantCount==job.applicantCount+1;
+          && id == d.jobId + '_' + request.auth.uid
+          && d.studentId == request.auth.uid
+          && d.ownerOrgUid == job.ownerOrgUid
+          && d.status == 'pending'
+          && d.submittedAt == request.time
+          && d.jobTitle == job.title
+          && d.displayName == profile.displayName
+          && d.skillIds == profile.get('skillIds', [])
+          && d.selectedExperienceSnapshot == []
+          && intakeOpen(job)
+          && getAfter(jobPath).data.applicantCount == job.applicantCount + 1;
       }
+
       allow create: if member('individual') && validApplication(request.resource.data);
+
+      allow update: if member('organization')
+        && orgActive(request.auth.uid)
+        && resource.data.ownerOrgUid == request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedAt'])
+        && request.resource.data.decidedAt == request.time
+        && (
+          (request.resource.data.status == 'rejected'
+            && getAfter(/databases/$(database)/documents/jobs/$(resource.data.jobId)).data.acceptedCount
+              == get(/databases/$(database)/documents/jobs/$(resource.data.jobId)).data.acceptedCount)
+          ||
+          (request.resource.data.status == 'accepted'
+            && getAfter(/databases/$(database)/documents/jobs/$(resource.data.jobId)).data.acceptedCount
+              == get(/databases/$(database)/documents/jobs/$(resource.data.jobId)).data.acceptedCount + 1
+            && getAfter(/databases/$(database)/documents/jobs/$(resource.data.jobId)).data.lastAcceptedStudentId
+              == resource.data.studentId)
+        );
     }
+
     match /jobs/{id} {
-      function pairedApplication(){
-        let key=id+'_'+request.auth.uid;
-        let path=/databases/$(database)/documents/applications/$(key);
-        return !exists(path) && getAfter(path).data.jobId==id && getAfter(path).data.studentId==request.auth.uid;
+      function pairedApplication() {
+        let key = id + '_' + request.auth.uid;
+        let path = /databases/$(database)/documents/applications/$(key);
+        return !exists(path)
+          && getAfter(path).data.jobId == id
+          && getAfter(path).data.studentId == request.auth.uid;
       }
-      allow update: if member('individual') && intakeOpen(resource.data)
+
+      function pairedAcceptance() {
+        let sid = request.resource.data.lastAcceptedStudentId;
+        let appPath = /databases/$(database)/documents/applications/$(id + '_' + sid);
+        return sid is string
+          && sid.size() > 0
+          && sid.size() <= 128
+          && exists(appPath)
+          && get(appPath).data.ownerOrgUid == request.auth.uid
+          && get(appPath).data.status == 'pending'
+          && getAfter(appPath).data.status == 'accepted'
+          && getAfter(appPath).data.decidedAt == request.time;
+      }
+
+      allow read: if (member('organization') && resource.data.ownerOrgUid == request.auth.uid)
+        || (member('individual') && resource.data.status == 'open');
+
+      allow create: if member('organization')
+        && jobDraft(request.resource.data)
+        && request.resource.data.revision == 1;
+
+      allow delete: if member('organization')
+        && resource.data.ownerOrgUid == request.auth.uid
+        && resource.data.status == 'draft';
+
+      // 1. Student paired apply counter update
+      allow update: if (
+        member('individual')
+        && intakeOpen(resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['applicantCount'])
-        && request.resource.data.applicantCount==resource.data.applicantCount+1 && pairedApplication();
-      allow read: if (member('organization') && resource.data.ownerOrgUid==request.auth.uid) || (member('individual') && resource.data.status=='open');
-      allow create: if member('organization') && jobDraft(request.resource.data) && request.resource.data.revision==1;
-      allow update: if member('organization') && resource.data.ownerOrgUid==request.auth.uid && resource.data.status=='draft' && request.resource.data.revision==resource.data.revision+1
-        && (jobDraft(request.resource.data) || (request.resource.data.status=='open' && orgActive(request.auth.uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','publishedAt','publishedMonthKey','updatedAt','revision'])
-        && resource.data.title.trim().size()>0 && resource.data.description.trim().size()>0 && resource.data.venue.trim().size()>0
-        && resource.data.payAmountSen>0 && request.time<resource.data.deadlineAt && resource.data.deadlineAt<=resource.data.startsAt && resource.data.startsAt<resource.data.endsAt
-        && (resource.data.startsAt+duration.value(8,'h')).date()==(resource.data.endsAt+duration.value(8,'h')).date()
-        && request.resource.data.updatedAt==request.time && request.resource.data.publishedAt==request.time
-        && request.resource.data.publishedMonthKey==monthlyKey(request.time) && usageValid(request.auth.uid,monthlyKey(request.time),id)));
+        && request.resource.data.applicantCount == resource.data.applicantCount + 1
+        && pairedApplication()
+      ) || (
+        // 2-4. Consolidated Organiser transitions (single member/owner evaluation)
+        member('organization')
+        && resource.data.ownerOrgUid == request.auth.uid
+        && (
+          // 2a. Revise unpublished draft
+          (
+            resource.data.status == 'draft'
+            && request.resource.data.revision == resource.data.revision + 1
+            && jobDraft(request.resource.data)
+          )
+          // 2b. Atomic publish (draft -> open + monthly quota charge)
+          || (
+            resource.data.status == 'draft'
+            && request.resource.data.status == 'open'
+            && request.resource.data.revision == resource.data.revision + 1
+            && orgActive(request.auth.uid)
+            && request.resource.data.diff(resource.data)
+              .affectedKeys().hasOnly(['status','isPremiumSnapshot','publishedAt','publishedMonthKey','updatedAt','revision'])
+            && (!('isPremiumSnapshot' in request.resource.data)
+              || request.resource.data.isPremiumSnapshot == hasActivePremium(request.auth.uid))
+            && resource.data.title.trim().size() > 0
+            && resource.data.description.trim().size() > 0
+            && resource.data.venue.trim().size() > 0
+            && resource.data.payAmountSen > 0
+            && request.time < resource.data.deadlineAt
+            && resource.data.deadlineAt <= resource.data.startsAt
+            && resource.data.startsAt < resource.data.endsAt
+            && (resource.data.startsAt + duration.value(8, 'h')).date()
+              == (resource.data.endsAt + duration.value(8, 'h')).date()
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.publishedAt == request.time
+            && request.resource.data.publishedMonthKey == monthlyKey(request.time)
+            && usageValid(request.auth.uid, monthlyKey(request.time), id)
+          )
+          // 3. Close open job (open -> closed)
+          || (
+            resource.data.status == 'open'
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data)
+              .affectedKeys().hasOnly(['status', 'closedAt', 'updatedAt', 'revision'])
+            && request.resource.data.closedAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.revision == resource.data.revision + 1
+          )
+          // 4. Paired candidate acceptance counter increment
+          || (
+            resource.data.status in ['open', 'closed']
+            && orgActive(request.auth.uid)
+            && request.resource.data.diff(resource.data)
+              .affectedKeys().hasOnly(['acceptedCount', 'lastAcceptedStudentId', 'updatedAt'])
+            && request.resource.data.acceptedCount == resource.data.acceptedCount + 1
+            && request.resource.data.acceptedCount <= resource.data.requiredCount
+            && request.resource.data.updatedAt == request.time
+            && pairedAcceptance()
+          )
+        )
+      );
     }
+
     match /monthly_usage/{uid}/months/{key} {
       allow get: if isOwner(uid);
-      allow create,update: if isOwner(uid) && member('organization') && key==monthlyKey(request.time)
-        && request.resource.data.keys().hasOnly(['count','jobId','updatedAt'])
-        && usageValid(uid,key,request.resource.data.jobId)
-        && get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.status=='draft'
-        && getAfter(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.status=='open'
-        && getAfter(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.ownerOrgUid==uid;
+      allow create, update: if isOwner(uid)
+        && member('organization')
+        && key == monthlyKey(request.time)
+        && request.resource.data.keys().hasOnly(['count', 'jobId', 'updatedAt'])
+        && usageValid(uid, key, request.resource.data.jobId)
+        && get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.status == 'draft'
+        && getAfter(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.status == 'open'
+        && getAfter(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.ownerOrgUid == uid;
+    }
+
+    match /demo_orders/{orderId} {
+      allow read: if member('organization')
+        && resource.data.ownerOrgUid == request.auth.uid;
+      allow create: if member('organization')
+        && orgActive(request.auth.uid)
+        && isValidDemoOrder(request.resource.data)
+        && getAfter(/databases/$(database)/documents/organiser_plans/$(request.auth.uid)).data.lastOrderId == orderId;
+      allow update, delete: if false;
+    }
+
+    match /organiser_plans/{uid} {
+      allow read: if (isOwner(uid) && member('organization'))
+        || member('individual');
+      allow create, update: if isOwner(uid)
+        && member('organization')
+        && orgActive(uid)
+        && isValidOrganiserPlan(uid, request.resource.data);
+      allow delete: if false;
     }
 
     match /{document=**} {
@@ -194,8 +595,3 @@ service cloud.firestore {
     }
   }
 }
-
-
-
-
-
