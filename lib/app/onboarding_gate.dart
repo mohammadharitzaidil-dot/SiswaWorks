@@ -1,5 +1,9 @@
+import '../core/widgets/emulator_badge.dart';
 import '../features/jobs/jobs_page.dart';
+import '../features/settings/presentation/locale_controller.dart';
 import 'review_queue.dart';
+import 'shells/organiser_shell.dart';
+import 'shells/student_shell.dart';
 
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -13,11 +17,13 @@ class OnboardingGate extends StatefulWidget {
     required this.uid,
     required this.account,
     required this.signOut,
+    required this.localeController,
   });
   final FirebaseAuth auth;
   final String uid;
   final Widget account;
   final VoidCallback signOut;
+  final LocaleController localeController;
   @override
   State<OnboardingGate> createState() => _OnboardingGateState();
 }
@@ -264,6 +270,27 @@ class _OnboardingGateState extends State<OnboardingGate> {
 
   @override
   Widget build(BuildContext context) {
+    if (step == 'individual') {
+      return StudentShell(
+        db: db,
+        uid: widget.uid,
+        email: widget.auth.currentUser?.email,
+        isReviewer: reviewer,
+        localeController: widget.localeController,
+        onSignOut: widget.signOut,
+      );
+    }
+    if (step == 'approved') {
+      return OrganiserShell(
+        db: db,
+        uid: widget.uid,
+        email: widget.auth.currentUser?.email,
+        approved: true,
+        localeController: widget.localeController,
+        onSignOut: widget.signOut,
+      );
+    }
+
     final titles = {
       'verify': tr('Sahkan e-mel anda', 'Verify your email'),
       'choose': tr(
@@ -295,8 +322,9 @@ class _OnboardingGateState extends State<OnboardingGate> {
     };
     return Scaffold(
       appBar: AppBar(
-        title: Text('SiswaWorks'),
+        title: const Text('SiswaWorks'),
         actions: [
+          const EmulatorEnvironmentBadge(),
           IconButton(
             tooltip: tr('Akaun', 'Account'),
             icon: const Icon(Icons.account_circle),

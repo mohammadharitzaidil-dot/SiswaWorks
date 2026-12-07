@@ -4,6 +4,7 @@ import '../../../app/app_theme.dart';
 import '../../../core/widgets/app_message.dart';
 import '../../../core/widgets/app_page.dart';
 import '../../../core/widgets/app_primary_button.dart';
+import '../../../core/widgets/emulator_badge.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../settings/presentation/locale_controller.dart';
 import '../domain/login_validation.dart';
@@ -152,7 +153,10 @@ class _LoginScreenState extends State<LoginScreen> {
           if (!didPop && !busy) _changeMode(_AuthMode.signIn);
         },
         child: Scaffold(
-          appBar: AppBar(title: Text(strings.commonAppName)),
+          appBar: AppBar(
+            title: Text(strings.commonAppName),
+            actions: const [EmulatorEnvironmentBadge()],
+          ),
           body: AppPage(
             children: [
               const SizedBox(height: AppSpacing.large),
