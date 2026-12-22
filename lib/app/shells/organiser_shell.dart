@@ -2,13 +2,16 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/l10n/bilingual.dart';
+import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/emulator_badge.dart';
+import '../../core/widgets/ui_kit.dart';
 import '../../features/jobs/presentation/organiser_posts_tab.dart';
 import '../../features/premium/presentation/organiser_dashboard_tab.dart';
 import '../../features/premium/presentation/organiser_premium_tab.dart';
 import '../../features/profile/presentation/organiser_profile_tab.dart';
 import '../../features/settings/presentation/locale_controller.dart';
 import 'student_shell.dart';
+import '../../features/notifications/presentation/inbox_bell.dart';
 
 class OrganiserShell extends StatefulWidget {
   const OrganiserShell({
@@ -80,9 +83,38 @@ class _OrganiserShellState extends State<OrganiserShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(titles[_index]),
+        title: Row(
+          children: [
+            const AppLogo(size: 34),
+            const SizedBox(width: 10),
+            Flexible(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [...previous, ?current],
+                ),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: animation.drive(
+                      Tween(begin: const Offset(0, 0.3), end: Offset.zero),
+                    ),
+                    child: child,
+                  ),
+                ),
+                child: Text(
+                  titles[_index],
+                  key: ValueKey(_index),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
+        ),
         actions: [
           const EmulatorEnvironmentBadge(),
+          InboxBell(db: widget.db, uid: widget.uid, isOrganization: true),
           if (tutorialAction != null)
             IconButton(
               tooltip: tr(
@@ -95,10 +127,15 @@ class _OrganiserShellState extends State<OrganiserShell> {
             ),
         ],
       ),
-      body: SafeArea(child: pages[_index]),
+      body: SafeArea(
+        child: LazyTabStack(index: _index, children: pages),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: (i) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          setState(() => _index = i);
+        },
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.dashboard_outlined),

@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "934467063989-la2s5h18rq5nj8ci9tkdv8i30pc6qifq.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.siswaworks.app",
+            "certificate_hash": "514802741e7f52c9dbbe11195c6544e9c10a8376"
+          }
+        },
+        {
           "client_id": "934467063989-vbdq87ds3e869953m8co6ftr839dsjor.apps.googleusercontent.com",
           "client_type": 3
         }

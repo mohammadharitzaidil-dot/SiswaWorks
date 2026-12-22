@@ -3,6 +3,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../../app/app_theme.dart';
 import '../../../core/l10n/bilingual.dart';
+import '../../../core/widgets/skeleton.dart';
 
 /// Media Element 2: Locally bundled `.mp4` Help & Tutorial Video screen
 /// with interactive Play, Pause, Replay, Chapter Jump, and Playback Speed controls.
@@ -193,10 +194,7 @@ class _TutorialVideoScreenState extends State<TutorialVideoScreen> {
                 AspectRatio(
                   aspectRatio: initialized ? c.value.aspectRatio : 16 / 9,
                   child: _loading
-                      ? const ColoredBox(
-                          color: Colors.black87,
-                          child: Center(child: CircularProgressIndicator()),
-                        )
+                      ? const SkeletonShimmer(child: SkeletonBox(radius: 0))
                       : initialized
                       ? Stack(
                           alignment: Alignment.bottomCenter,
@@ -256,9 +254,7 @@ class _TutorialVideoScreenState extends State<TutorialVideoScreen> {
                           OutlinedButton.icon(
                             onPressed: initialized ? _replayFromStart : null,
                             icon: const Icon(Icons.replay),
-                            label: Text(
-                              tr(context, en: 'Replay', ms: 'Ulang'),
-                            ),
+                            label: Text(tr(context, en: 'Replay', ms: 'Ulang')),
                           ),
                         ],
                       ),
@@ -290,9 +286,8 @@ class _TutorialVideoScreenState extends State<TutorialVideoScreen> {
               en: 'Interactive Tutorial Chapters (Tap to Seek)',
               ms: 'Bab Tutorial Interaktif (Tekan untuk Lompat)',
             ),
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: AppSpacing.small),
           for (final chapter in chapters)

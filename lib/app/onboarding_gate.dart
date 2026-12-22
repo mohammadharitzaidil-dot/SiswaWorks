@@ -1,4 +1,8 @@
+import '../core/widgets/app_logo.dart';
+import '../core/widgets/app_page.dart';
 import '../core/widgets/emulator_badge.dart';
+import '../core/widgets/skeleton.dart';
+import '../core/widgets/ui_kit.dart';
 import '../features/jobs/jobs_page.dart';
 import '../features/settings/presentation/locale_controller.dart';
 import 'review_queue.dart';
@@ -85,11 +89,21 @@ class _OnboardingGateState extends State<OnboardingGate> {
       notice = null;
     });
     try {
-      await user.reload();
+      // Verification never reverts, so only ask the server while unverified.
+      if (!user.emailVerified) await user.reload();
       String next = 'verify';
       if (user.emailVerified) {
-        await user.getIdToken(true);
+        // Security rules read email_verified from the ID token: refresh it
+        // only when the cached token still predates verification.
+        final token = await user.getIdTokenResult();
+        if (token.claims?['email_verified'] != true) {
+          await user.getIdToken(true);
+        }
         const server = GetOptions(source: Source.server);
+        // Profile and reviewer role are independent: fetch them together.
+        final adminFuture = db.collection('admins').doc(widget.uid).get(server);
+        // Only individuals read the result; never leave a failure unhandled.
+        adminFuture.ignore();
         final snapshot = await profile.get(server);
         final data = snapshot.data();
         if (!snapshot.exists) {
@@ -106,9 +120,7 @@ class _OnboardingGateState extends State<OnboardingGate> {
           next = 'choose';
         } else if (data?['accountType'] == 'individual') {
           reviewer =
-              (await db.collection('admins').doc(widget.uid).get(server))
-                  .data()?['role'] ==
-              'organizationReviewer';
+              (await adminFuture).data()?['role'] == 'organizationReviewer';
           next = (data?['displayName'] as String? ?? '').trim().isEmpty
               ? 'name'
               : 'individual';
@@ -145,15 +157,13 @@ class _OnboardingGateState extends State<OnboardingGate> {
       }
       if (mounted) setState(() => step = next);
     } catch (error) {
-  if (error is FirebaseException) {
-    debugPrint(
-      'Account loading failed: ${error.plugin}/${error.code}',
-    );
-  } else {
-    debugPrint('Account loading failed: ${error.runtimeType}');
-  }
-  if (mounted) setState(() => step = 'error');
-}
+      if (error is FirebaseException) {
+        debugPrint('Account loading failed: ${error.plugin}/${error.code}');
+      } else {
+        debugPrint('Account loading failed: ${error.runtimeType}');
+      }
+      if (mounted) setState(() => step = 'error');
+    }
   }
 
   Future<void> act(Future<void> Function() action) async {
@@ -270,6 +280,7 @@ class _OnboardingGateState extends State<OnboardingGate> {
 
   @override
   Widget build(BuildContext context) {
+    if (step == 'loading') return const AppShellSkeleton();
     if (step == 'individual') {
       return StudentShell(
         db: db,
@@ -322,7 +333,15 @@ class _OnboardingGateState extends State<OnboardingGate> {
     };
     return Scaffold(
       appBar: AppBar(
-        title: const Text('SiswaWorks'),
+        title: const Row(
+          children: [
+            AppLogo(size: 34),
+            SizedBox(width: 10),
+            Flexible(
+              child: Text('SiswaWorks', overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
         actions: [
           const EmulatorEnvironmentBadge(),
           IconButton(
@@ -335,251 +354,300 @@ class _OnboardingGateState extends State<OnboardingGate> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            if (step == 'loading')
-              const LinearProgressIndicator()
-            else
-              Text(
-                titles[step]!,
-                style: Theme.of(context).textTheme.headlineSmall,
+      body: AppPage(
+        maxWidth: 520,
+        children: [
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: switch (step) {
+              'verify' => const IconTile(
+                Icons.mark_email_unread_outlined,
+                size: 64,
               ),
-            Text(widget.auth.currentUser?.email ?? ''),
-            if (['individual', 'approved', 'pending'].contains(step))
-              FilledButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => JobsPage(
-                      db: db,
-                      uid: widget.uid,
-                      organization: step != 'individual',
-                      approved: step == 'approved',
+              'choose' => const IconTile(Icons.group_outlined, size: 64),
+              'name' => const IconTile(Icons.badge_outlined, size: 64),
+              'pending' => const IconTile(
+                Icons.hourglass_top_rounded,
+                size: 64,
+                tone: Tone.warning,
+              ),
+              'rejected' || 'error' => const IconTile(
+                Icons.error_outline,
+                size: 64,
+                tone: Tone.danger,
+              ),
+              _ => const IconTile(Icons.apartment_outlined, size: 64),
+            },
+          ),
+          const SizedBox(height: 16),
+          Text(titles[step]!, style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 4),
+          Text(
+            widget.auth.currentUser?.email ?? '',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 24),
+          if (['individual', 'approved', 'pending'].contains(step))
+            FilledButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => JobsPage(
+                    db: db,
+                    uid: widget.uid,
+                    organization: step != 'individual',
+                    approved: step == 'approved',
+                  ),
+                ),
+              ),
+              child: Text(
+                step == 'individual'
+                    ? tr('Lihat semua kerja', 'Browse all jobs')
+                    : tr('Iklan organisasi', 'Organization jobs'),
+              ),
+            ),
+          if (step == 'individual' && reviewer)
+            FilledButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ReviewQueue(db: db, uid: widget.uid),
+                ),
+              ),
+              child: Text(tr('Semakan Organisasi', 'Organization review')),
+            ),
+          if (step == 'pending') const SizedBox(height: 8),
+          if (step == 'pending')
+            OutlinedButton(
+              onPressed: busy ? null : () => act(saveDraft),
+              child: Text(tr('Buka semula sebagai draf', 'Reopen as draft')),
+            ),
+          if (step == 'rejected' && (rejectionReason ?? '').isNotEmpty) ...[
+            NoticeBanner(
+              message: rejectionReason!,
+              tone: Tone.danger,
+              icon: Icons.feedback_outlined,
+            ),
+            const SizedBox(height: 16),
+          ],
+          if (step == 'register' || step == 'draft' || step == 'rejected') ...[
+            Text(
+              tr(
+                'Isi maklumat yang tersedia. E-mel di atas ialah e-mel akaun anda.',
+                'Fill in the details you have. The email above is your account email.',
+              ),
+            ),
+            const SizedBox(height: 16),
+            for (final field in draftFields.entries) ...[
+              TextField(
+                controller: field.value,
+                enabled: !busy,
+                onChanged: (_) => setState(() {}),
+                maxLength: 160,
+                decoration: InputDecoration(
+                  labelText: switch (field.key) {
+                    'officialName' => tr(
+                      'Nama rasmi organisasi',
+                      'Official organization name',
                     ),
-                  ),
-                ),
-                child: Text(
-                  step == 'individual'
-                      ? tr('Lihat semua kerja', 'Browse all jobs')
-                      : tr('Iklan organisasi', 'Organization jobs'),
-                ),
-              ),
-            if (step == 'individual' && reviewer)
-              FilledButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ReviewQueue(db: db, uid: widget.uid),
-                  ),
-                ),
-                child: Text(tr('Semakan Organisasi', 'Organization review')),
-              ),
-            if (step == 'pending')
-              OutlinedButton(
-                onPressed: busy ? null : () => act(saveDraft),
-                child: Text(tr('Buka semula sebagai draf', 'Reopen as draft')),
-              ),
-            if (step == 'rejected') Text(rejectionReason ?? ''),
-            if (step == 'register' ||
-                step == 'draft' ||
-                step == 'rejected') ...[
-              Text(
-                tr(
-                  'Isi maklumat yang tersedia. E-mel di atas ialah e-mel akaun anda.',
-                  'Fill in the details you have. The email above is your account email.',
-                ),
-              ),
-              for (final field in draftFields.entries)
-                TextField(
-                  controller: field.value,
-                  enabled: !busy,
-                  onChanged: (_) => setState(() {}),
-                  maxLength: 160,
-                  decoration: InputDecoration(
-                    labelText: switch (field.key) {
-                      'officialName' => tr(
-                        'Nama rasmi organisasi',
-                        'Official organization name',
-                      ),
-                      'organizationType' => tr(
-                        'Jenis organisasi',
-                        'Organization type',
-                      ),
-                      'affiliation' => tr(
-                        'Kolej, fakulti atau kampus (pilihan)',
-                        'College, faculty or campus (optional)',
-                      ),
-                      'representativeName' => tr(
-                        'Nama wakil',
-                        'Representative name',
-                      ),
-                      _ => tr('Jawatan wakil', 'Representative position'),
-                    },
-                  ),
-                ),
-              Text(
-                tr('Dokumen pengesahan', 'Verification document'),
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              OutlinedButton(
-                onPressed: busy
-                    ? null
-                    : () => act(() async {
-                        final saved = await documents.invokeMethod<bool>(
-                          'saveTemplate',
-                        );
-                        if (saved == true && mounted) {
-                          setState(
-                            () => notice = tr(
-                              'Templat disimpan.',
-                              'Template saved.',
-                            ),
-                          );
-                        }
-                      }),
-                child: Text(
-                  tr('Muat turun templat PDF', 'Download PDF template'),
-                ),
-              ),
-              Text(
-                evidenceName ??
-                    tr(
-                      'Belum ada dokumen. PDF sahaja, maksimum 900 KB.',
-                      'No document yet. PDF only, up to 900 KB.',
+                    'organizationType' => tr(
+                      'Jenis organisasi',
+                      'Organization type',
                     ),
-              ),
-              OutlinedButton(
-                onPressed: busy
-                    ? null
-                    : () => act(() async {
-                        try {
-                          final file = await documents
-                              .invokeMapMethod<Object?, Object?>(
-                                'pickEvidence',
-                              );
-                          if (file != null && mounted) {
-                            await saveDraft(file: file);
-                          }
-                        } on PlatformException {
-                          if (mounted) {
-                            setState(
-                              () => notice = tr(
-                                'Pilih PDF yang boleh dibaca dan tidak melebihi 900 KB.',
-                                'Choose a readable PDF no larger than 900 KB.',
-                              ),
-                            );
-                          }
-                        }
-                      }),
-                child: Text(
-                  evidenceName == null
-                      ? tr('Muat naik PDF', 'Upload PDF')
-                      : tr('Ganti PDF', 'Replace PDF'),
+                    'affiliation' => tr(
+                      'Kolej, fakulti atau kampus (pilihan)',
+                      'College, faculty or campus (optional)',
+                    ),
+                    'representativeName' => tr(
+                      'Nama wakil',
+                      'Representative name',
+                    ),
+                    _ => tr('Jawatan wakil', 'Representative position'),
+                  },
                 ),
               ),
-              FilledButton(
-                onPressed:
-                    busy ||
-                        evidenceName == null ||
-                        draftFields.entries.any(
-                          (e) =>
-                              e.key != 'affiliation' &&
-                              e.value.text.trim().isEmpty,
-                        )
-                    ? null
-                    : () => act(() => saveDraft(submit: true)),
-                child: Text(tr('Hantar untuk semakan', 'Submit for review')),
-              ),
-              FilledButton(
-                onPressed: busy ? null : () => act(saveDraft),
-                child: Text(tr('Simpan draf', 'Save draft')),
-              ),
-              if (notice != null)
-                TextButton(
-                  onPressed: busy ? null : load,
-                  child: Text(tr('Semak semula', 'Check again')),
-                ),
+              const SizedBox(height: 4),
             ],
-            if (step == 'verify')
-              FilledButton(
-                onPressed: busy
-                    ? null
-                    : () => act(() async {
-                        await user.sendEmailVerification();
+            const SizedBox(height: 12),
+            Text(
+              tr('Dokumen pengesahan', 'Verification document'),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.download_outlined),
+              onPressed: busy
+                  ? null
+                  : () => act(() async {
+                      final saved = await documents.invokeMethod<bool>(
+                        'saveTemplate',
+                      );
+                      if (saved == true && mounted) {
+                        setState(
+                          () => notice = tr(
+                            'Templat disimpan.',
+                            'Template saved.',
+                          ),
+                        );
+                      }
+                    }),
+              label: Text(
+                tr('Muat turun templat PDF', 'Download PDF template'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            NoticeBanner(
+              icon: evidenceName == null
+                  ? Icons.picture_as_pdf_outlined
+                  : Icons.task_outlined,
+              tone: evidenceName == null ? Tone.neutral : Tone.success,
+              message:
+                  evidenceName ??
+                  tr(
+                    'Belum ada dokumen. PDF sahaja, maksimum 900 KB.',
+                    'No document yet. PDF only, up to 900 KB.',
+                  ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.upload_file_outlined),
+              onPressed: busy
+                  ? null
+                  : () => act(() async {
+                      try {
+                        final file = await documents
+                            .invokeMapMethod<Object?, Object?>('pickEvidence');
+                        if (file != null && mounted) {
+                          await saveDraft(file: file);
+                        }
+                      } on PlatformException {
                         if (mounted) {
                           setState(
                             () => notice = tr(
-                              'Pautan dihantar. Semak peti masuk anda.',
-                              'Link sent. Check your inbox.',
+                              'Pilih PDF yang boleh dibaca dan tidak melebihi 900 KB.',
+                              'Choose a readable PDF no larger than 900 KB.',
                             ),
                           );
                         }
-                      }),
-                child: Text(
-                  tr('Hantar pautan pengesahan', 'Send verification link'),
-                ),
+                      }
+                    }),
+              label: Text(
+                evidenceName == null
+                    ? tr('Muat naik PDF', 'Upload PDF')
+                    : tr('Ganti PDF', 'Replace PDF'),
               ),
-            if (step == 'verify' || step == 'error' || step == 'pending')
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed:
+                  busy ||
+                      evidenceName == null ||
+                      draftFields.entries.any(
+                        (e) =>
+                            e.key != 'affiliation' &&
+                            e.value.text.trim().isEmpty,
+                      )
+                  ? null
+                  : () => act(() => saveDraft(submit: true)),
+              child: Text(tr('Hantar untuk semakan', 'Submit for review')),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: busy ? null : () => act(saveDraft),
+              child: Text(tr('Simpan draf', 'Save draft')),
+            ),
+            if (notice != null)
               TextButton(
                 onPressed: busy ? null : load,
                 child: Text(tr('Semak semula', 'Check again')),
               ),
-            if (step == 'choose') ...[
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final type in ['individual', 'organization'])
-                    ChoiceChip(
-                      label: Text(
-                        type == 'individual'
-                            ? tr('Individu', 'Individual')
-                            : tr('Organisasi', 'Organization'),
-                      ),
-                      selected: selected == type,
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() => selected = type),
-                    ),
-                ],
+          ],
+          if (step == 'verify')
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () => act(() async {
+                      await user.sendEmailVerification();
+                      if (mounted) {
+                        setState(
+                          () => notice = tr(
+                            'Pautan dihantar. Semak peti masuk anda.',
+                            'Link sent. Check your inbox.',
+                          ),
+                        );
+                      }
+                    }),
+              child: Text(
+                tr('Hantar pautan pengesahan', 'Send verification link'),
               ),
-              FilledButton(
-                onPressed: busy || selected == null
-                    ? null
-                    : () => act(confirmType),
-                child: Text(tr('Sahkan jenis akaun', 'Confirm account type')),
-              ),
-            ],
-            if (step == 'name') ...[
-              TextField(
-                controller: name,
-                maxLength: 80,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: tr('Nama paparan', 'Display name'),
-                ),
-              ),
-              FilledButton(
-                onPressed: busy || name.text.trim().isEmpty
-                    ? null
-                    : () => act(() async {
-                        await profile.update({
-                          'displayName': name.text.trim(),
-                          'updatedAt': FieldValue.serverTimestamp(),
-                        });
-                        await load();
-                      }),
-                child: Text(tr('Simpan', 'Save')),
-              ),
-            ],
-            if (notice != null) Text(notice!),
+            ),
+          if (step == 'verify' || step == 'error' || step == 'pending')
             TextButton(
-              onPressed: busy ? null : widget.signOut,
-              child: Text(tr('Log keluar', 'Sign out')),
+              onPressed: busy ? null : load,
+              child: Text(tr('Semak semula', 'Check again')),
+            ),
+          if (step == 'choose') ...[
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final type in ['individual', 'organization'])
+                  ChoiceChip(
+                    label: Text(
+                      type == 'individual'
+                          ? tr('Individu', 'Individual')
+                          : tr('Organisasi', 'Organization'),
+                    ),
+                    selected: selected == type,
+                    onSelected: busy
+                        ? null
+                        : (_) => setState(() => selected = type),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: busy || selected == null
+                  ? null
+                  : () => act(confirmType),
+              child: Text(tr('Sahkan jenis akaun', 'Confirm account type')),
             ),
           ],
-        ),
+          if (step == 'name') ...[
+            TextField(
+              controller: name,
+              maxLength: 80,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: tr('Nama paparan', 'Display name'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              onPressed: busy || name.text.trim().isEmpty
+                  ? null
+                  : () => act(() async {
+                      await profile.update({
+                        'displayName': name.text.trim(),
+                        'updatedAt': FieldValue.serverTimestamp(),
+                      });
+                      await load();
+                    }),
+              child: Text(tr('Simpan', 'Save')),
+            ),
+          ],
+          if (notice != null) ...[
+            const SizedBox(height: 12),
+            NoticeBanner(message: notice!),
+          ],
+          const SizedBox(height: 12),
+          TextButton(
+            onPressed: busy ? null : widget.signOut,
+            child: Text(tr('Log keluar', 'Sign out')),
+          ),
+        ],
       ),
     );
   }

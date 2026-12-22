@@ -9,8 +9,7 @@ bool isMalayLocale(BuildContext context) =>
     Localizations.localeOf(context).languageCode == 'ms';
 
 /// Converts any [DateTime] to Malaysian Standard Time (UTC+8) represented in UTC fields.
-DateTime toMyt(DateTime value) =>
-    value.toUtc().add(const Duration(hours: 8));
+DateTime toMyt(DateTime value) => value.toUtc().add(const Duration(hours: 8));
 
 /// Converts MYT calendar components (`year`, `month`, `day`, `hour`, `minute`) into a UTC [DateTime].
 DateTime fromMytComponents(
@@ -64,8 +63,7 @@ String currentMytMonthKey([DateTime? now]) {
 String weekdayLabel(BuildContext context, int dayOfWeek, {bool short = false}) {
   final ms = isMalayLocale(context);
   return switch (dayOfWeek) {
-    DateTime.monday =>
-      short ? (ms ? 'Isn' : 'Mon') : (ms ? 'Isnin' : 'Monday'),
+    DateTime.monday => short ? (ms ? 'Isn' : 'Mon') : (ms ? 'Isnin' : 'Monday'),
     DateTime.tuesday =>
       short ? (ms ? 'Sel' : 'Tue') : (ms ? 'Selasa' : 'Tuesday'),
     DateTime.wednesday =>
@@ -76,8 +74,47 @@ String weekdayLabel(BuildContext context, int dayOfWeek, {bool short = false}) {
       short ? (ms ? 'Jum' : 'Fri') : (ms ? 'Jumaat' : 'Friday'),
     DateTime.saturday =>
       short ? (ms ? 'Sab' : 'Sat') : (ms ? 'Sabtu' : 'Saturday'),
-    DateTime.sunday =>
-      short ? (ms ? 'Aha' : 'Sun') : (ms ? 'Ahad' : 'Sunday'),
+    DateTime.sunday => short ? (ms ? 'Aha' : 'Sun') : (ms ? 'Ahad' : 'Sunday'),
     _ => '—',
   };
+}
+
+const _monthsEn = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+const _monthsMs = [
+  'Jan', 'Feb', 'Mac', 'Apr', 'Mei', 'Jun', //
+  'Jul', 'Ogo', 'Sep', 'Okt', 'Nov', 'Dis',
+];
+
+/// Human-friendly MYT date, e.g. `Sat, 12 Dec 2026`.
+String friendlyMytDate(BuildContext context, DateTime? value) {
+  if (value == null) return '—';
+  final myt = toMyt(value);
+  final months = isMalayLocale(context) ? _monthsMs : _monthsEn;
+  return '${weekdayLabel(context, myt.weekday, short: true)}, '
+      '${myt.day} ${months[myt.month - 1]} ${myt.year}';
+}
+
+/// Human-friendly MYT date and time, e.g. `Sat, 12 Dec 2026 · 09:00`.
+String friendlyMytDateTime(BuildContext context, DateTime? value) =>
+    value == null
+    ? '—'
+    : '${friendlyMytDate(context, value)} · '
+          '${formatMytDateTime(value).split(' ').last}';
+
+/// Work period in MYT. A job longer than a day shows its date range followed by
+/// its daily hours, e.g. `Mon, 28 Dec 2026 – Sun, 28 Feb 2027 · 09:00–17:00`.
+String friendlyMytShift(BuildContext context, DateTime? start, DateTime? end) {
+  final from = friendlyMytDateTime(context, start);
+  if (start == null || end == null) return from;
+  final endTime = formatMytDateTime(end).split(' ').last;
+  if (formatMytDate(start) == formatMytDate(end)) return '$from–$endTime';
+  if (end.difference(start) <= const Duration(days: 1)) {
+    return '$from – ${friendlyMytDateTime(context, end)}';
+  }
+  final startTime = formatMytDateTime(start).split(' ').last;
+  return '${friendlyMytDate(context, start)} – '
+      '${friendlyMytDate(context, end)} · $startTime–$endTime';
 }

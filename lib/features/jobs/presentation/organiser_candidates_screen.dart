@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../../app/app_theme.dart';
 import '../../../core/catalog/uthm_catalog.dart';
 import '../../../core/l10n/bilingual.dart';
+import '../../../core/widgets/skeleton.dart';
+import '../../../core/widgets/ui_kit.dart';
 import '../domain/job_listing.dart';
+import '../../notifications/data/inbox_repository.dart';
 
 class OrganiserCandidatesScreen extends StatefulWidget {
   const OrganiserCandidatesScreen({
@@ -26,6 +31,25 @@ class OrganiserCandidatesScreen extends StatefulWidget {
 }
 
 class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
+  int _attempt = 0;
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _jobStream = _jobRef
+      .snapshots();
+  late Stream<QuerySnapshot<Map<String, dynamic>>> _candidatesStream =
+      _subscribeCandidates();
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _subscribeCandidates() => widget
+      .db
+      .collection('applications')
+      .where('ownerOrgUid', isEqualTo: widget.uid)
+      .where('jobId', isEqualTo: widget.jobId)
+      .snapshots();
+
+  void _retry() => setState(() {
+    _attempt++;
+    _jobStream = _jobRef.snapshots();
+    _candidatesStream = _subscribeCandidates();
+  });
+
   String? _busyApplicationId;
   String? _errorMessage;
 
@@ -40,6 +64,8 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
     });
     try {
       final appRef = widget.db.collection('applications').doc(app.id);
+      var jobTitle = '';
+      var organiserName = '';
       await widget.db.runTransaction((tx) async {
         final appSnap = await tx.get(appRef);
         final jobSnap = await tx.get(_jobRef);
@@ -52,6 +78,8 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
           throw StateError('stale');
         }
 
+        jobTitle = appData['jobTitle'] as String? ?? '';
+        organiserName = jobData['organizerName'] as String? ?? '';
         final acceptedCount = (jobData['acceptedCount'] as num?)?.toInt() ?? 0;
         final requiredCount = (jobData['requiredCount'] as num?)?.toInt() ?? 1;
 
@@ -75,6 +103,17 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
           });
         }
       });
+      unawaited(
+        InboxRepository(widget.db).notifyApplicationDecision(
+          studentUid: app.studentId,
+          applicationId: app.id,
+          jobId: _jobRef.id,
+          jobTitle: jobTitle,
+          organiserName: organiserName,
+          accepted: accept,
+          senderUid: widget.uid,
+        ),
+      );
     } on StateError catch (e) {
       if (mounted) {
         setState(
@@ -109,11 +148,6 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final candidatesQuery = widget.db
-        .collection('applications')
-        .where('ownerOrgUid', isEqualTo: widget.uid)
-        .where('jobId', isEqualTo: widget.jobId);
-
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -123,7 +157,8 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
         ),
       ),
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: _jobRef.snapshots(),
+        key: ValueKey(_attempt),
+        stream: _jobStream,
         builder: (context, jobSnap) {
           final job = jobSnap.hasData && jobSnap.data!.exists
               ? JobListing.fromFirestore(jobSnap.data!)
@@ -159,43 +194,48 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                 ),
               Expanded(
                 child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  stream: candidatesQuery.snapshots(),
+                  stream: _candidatesStream,
                   builder: (context, snap) {
                     if (snap.hasError) {
-                      return Center(
-                        child: Text(
-                          tr(
-                            context,
-                            en: 'Could not load candidates.',
-                            ms: 'Senarai calon gagal dimuatkan.',
-                          ),
+                      return StateMessage.error(
+                        context: context,
+                        title: tr(
+                          context,
+                          en: 'Could not load candidates',
+                          ms: 'Senarai calon gagal dimuatkan',
                         ),
+                        onRetry: _retry,
                       );
                     }
                     if (!snap.hasData) {
-                      return const Center(child: CircularProgressIndicator());
+                      return const CardListSkeleton(leading: true);
                     }
-                    final records = snap.data!.docs
-                        .map(JobApplicationRecord.fromFirestore)
-                        .toList()
-                      ..sort((a, b) {
-                        final aT =
-                            a.submittedAt ??
-                            DateTime.fromMillisecondsSinceEpoch(0);
-                        final bT =
-                            b.submittedAt ??
-                            DateTime.fromMillisecondsSinceEpoch(0);
-                        return bT.compareTo(aT);
-                      });
+                    final records =
+                        snap.data!.docs
+                            .map(JobApplicationRecord.fromFirestore)
+                            .toList()
+                          ..sort((a, b) {
+                            final aT =
+                                a.submittedAt ??
+                                DateTime.fromMillisecondsSinceEpoch(0);
+                            final bT =
+                                b.submittedAt ??
+                                DateTime.fromMillisecondsSinceEpoch(0);
+                            return bT.compareTo(aT);
+                          });
 
                     if (records.isEmpty) {
-                      return Center(
-                        child: Text(
-                          tr(
-                            context,
-                            en: 'No student applications yet.',
-                            ms: 'Belum ada permohonan pelajar.',
-                          ),
+                      return StateMessage(
+                        icon: Icons.people_outline,
+                        title: tr(
+                          context,
+                          en: 'No student applications yet',
+                          ms: 'Belum ada permohonan pelajar',
+                        ),
+                        message: tr(
+                          context,
+                          en: 'New applicants appear here automatically.',
+                          ms: 'Pemohon baharu akan dipaparkan di sini secara automatik.',
                         ),
                       );
                     }
@@ -203,7 +243,7 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                     return ListView.builder(
                       padding: const EdgeInsets.all(AppSpacing.medium),
                       itemCount: records.length,
-                      itemBuilder: (context, index) {
+                      itemBuilder: staggeredItems((context, index) {
                         final app = records[index];
                         final isBusy = _busyApplicationId == app.id;
                         return Card(
@@ -241,17 +281,18 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                                                 ),
                                           ),
                                           Text(
-                                            '${tr(context, en: 'Applied', ms: 'Dimohon')}: ${formatMytDateTime(app.submittedAt)} (MYT)',
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.bodySmall,
+                                            '${tr(context, en: 'Applied', ms: 'Dimohon')}: ${friendlyMytDateTime(context, app.submittedAt)}',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall,
                                           ),
                                         ],
                                       ),
                                     ),
-                                    _DecisionBadge(status: app.status),
                                   ],
                                 ),
+                                const SizedBox(height: 12),
+                                ApplicationStatusPill(status: app.status),
                                 if (app.skillIds.isNotEmpty) ...[
                                   const SizedBox(height: AppSpacing.small),
                                   Wrap(
@@ -273,9 +314,8 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                                                 )
                                               : null,
                                           label: Text(
-                                            UthmCatalog.skillById(
-                                                  sid,
-                                                )?.label(context) ??
+                                            UthmCatalog.skillById(sid)
+                                                    ?.label(context) ??
                                                 sid,
                                           ),
                                         ),
@@ -284,8 +324,10 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                                 ],
                                 if (app.status == 'pending') ...[
                                   const SizedBox(height: AppSpacing.medium),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
+                                  Wrap(
+                                    spacing: AppSpacing.small,
+                                    runSpacing: AppSpacing.small,
+                                    alignment: WrapAlignment.end,
                                     children: [
                                       OutlinedButton.icon(
                                         onPressed: isBusy
@@ -300,7 +342,6 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                                           ),
                                         ),
                                       ),
-                                      const SizedBox(width: AppSpacing.small),
                                       FilledButton.icon(
                                         onPressed: isBusy || spotsFull
                                             ? null
@@ -321,7 +362,7 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
                             ),
                           ),
                         );
-                      },
+                      }),
                     );
                   },
                 ),
@@ -329,48 +370,6 @@ class _OrganiserCandidatesScreenState extends State<OrganiserCandidatesScreen> {
             ],
           );
         },
-      ),
-    );
-  }
-}
-
-class _DecisionBadge extends StatelessWidget {
-  const _DecisionBadge({required this.status});
-
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final (label, bg, fg) = switch (status) {
-      'accepted' => (
-        tr(context, en: 'Accepted', ms: 'Diterima'),
-        Colors.green.shade100,
-        Colors.green.shade900,
-      ),
-      'rejected' => (
-        tr(context, en: 'Rejected', ms: 'Ditolak'),
-        scheme.errorContainer,
-        scheme.onErrorContainer,
-      ),
-      _ => (
-        tr(context, en: 'Pending', ms: 'Menunggu'),
-        Colors.amber.shade100,
-        Colors.brown.shade900,
-      ),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: fg,
-          fontWeight: FontWeight.w700,
-        ),
       ),
     );
   }

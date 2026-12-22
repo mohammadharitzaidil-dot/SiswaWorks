@@ -40,7 +40,7 @@ void main() {
       expect(store.value, 'ms');
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('Tetapan'), findsNothing);
-      expect(find.text('Log masuk ke SiswaWorks'), findsOneWidget);
+      expect(find.text('Mula sekarang'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       final restarted = LocaleController(store: store);
       addTearDown(restarted.dispose);
@@ -58,7 +58,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('Settings'), findsNothing);
-      expect(find.text('Log in to SiswaWorks'), findsOneWidget);
+      expect(find.text('Get started'), findsOneWidget);
     },
   );
 

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../../../app/app_theme.dart';
 import '../../../core/l10n/bilingual.dart';
+import '../../../core/widgets/skeleton.dart';
+import '../../../core/widgets/ui_kit.dart';
 import '../../jobs/presentation/job_detail_screen.dart';
 
 class OrganiserPremiumTab extends StatefulWidget {
@@ -22,6 +24,15 @@ class OrganiserPremiumTab extends StatefulWidget {
 }
 
 class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
+  late final _planStream = widget.db
+      .collection('organiser_plans')
+      .doc(widget.uid)
+      .snapshots();
+  late final _ordersStream = widget.db
+      .collection('demo_orders')
+      .where('ownerOrgUid', isEqualTo: widget.uid)
+      .snapshots();
+
   String _selectedMethod = 'fpx_demo';
   bool _processing = false;
   String? _message;
@@ -34,7 +45,7 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
           final scheme = Theme.of(ctx).colorScheme;
-          return Padding(
+          return SingleChildScrollView(
             padding: const EdgeInsets.all(AppSpacing.large),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -51,9 +62,8 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
                           en: 'Demo Premium Checkout (Simulation)',
                           ms: 'Pembayaran Simulasi Premium Demo',
                         ),
-                        style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: Theme.of(ctx).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                     ),
                   ],
@@ -81,9 +91,8 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
                     en: 'Select Simulated Payment Method',
                     ms: 'Pilih Kaedah Pembayaran Simulasi',
                   ),
-                  style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(ctx).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: AppSpacing.small),
                 RadioGroup<String>(
@@ -133,8 +142,10 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
                   ),
                 ),
                 const Divider(),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 12,
+                  runSpacing: 4,
                   children: [
                     Text(
                       tr(
@@ -248,19 +259,12 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final planStream = widget.db
-        .collection('organiser_plans')
-        .doc(widget.uid)
-        .snapshots();
-    final ordersStream = widget.db
-        .collection('demo_orders')
-        .where('ownerOrgUid', isEqualTo: widget.uid)
-        .snapshots();
-
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: planStream,
+      stream: _planStream,
       builder: (context, planSnap) {
+        if (!planSnap.hasData && !planSnap.hasError) {
+          return const DashboardSkeleton();
+        }
         final planData = planSnap.data?.data();
         final expiresAt = (planData?['expiresAt'] as Timestamp?)?.toDate();
         final isPremium =
@@ -277,9 +281,8 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
                 en: 'SiswaWorks Organiser Plans',
                 ms: 'Pelan Penganjur SiswaWorks',
               ),
-              style: Theme.of(
-                context,
-              ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 4),
             Text(
@@ -291,7 +294,11 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
             ),
             const SizedBox(height: AppSpacing.medium),
             _PlanComparisonCard(
-              title: tr(context, en: 'Free Campus Tier', ms: 'Pelan Kampus Percuma'),
+              title: tr(
+                context,
+                en: 'Free Campus Tier',
+                ms: 'Pelan Kampus Percuma',
+              ),
               price: tr(context, en: 'RM 0.00 / month', ms: 'RM 0.00 / bulan'),
               highlighted: false,
               activeLabel: !isPremium
@@ -374,33 +381,26 @@ class _OrganiserPremiumTabState extends State<OrganiserPremiumTab> {
             ],
             if (_message != null) ...[
               const SizedBox(height: AppSpacing.medium),
-              Card(
-                elevation: 0,
-                color: scheme.primaryContainer,
-                child: Padding(
-                  padding: const EdgeInsets.all(AppSpacing.medium),
-                  child: Text(
-                    _message!,
-                    style: TextStyle(color: scheme.onPrimaryContainer),
-                  ),
-                ),
-              ),
+              NoticeBanner(message: _message!),
             ],
             const SizedBox(height: AppSpacing.large),
             Text(
-              tr(
-                context,
-                en: 'Demo Order Receipts',
-                ms: 'Resit Pesanan Demo',
-              ),
-              style: Theme.of(
-                context,
-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              tr(context, en: 'Demo Order Receipts', ms: 'Resit Pesanan Demo'),
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: AppSpacing.small),
             StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: ordersStream,
+              stream: _ordersStream,
               builder: (context, orderSnap) {
+                if (orderSnap.connectionState == ConnectionState.waiting) {
+                  return const SkeletonShimmer(
+                    child: SkeletonBox(
+                      height: 72,
+                      radius: AppSpacing.cardRadius,
+                    ),
+                  );
+                }
                 if (!orderSnap.hasData || orderSnap.data!.docs.isEmpty) {
                   return Text(
                     tr(
@@ -474,9 +474,8 @@ class _PlanComparisonCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Card(
-      elevation: highlighted ? 2 : 0,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppSpacing.radius),
+        borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
         side: BorderSide(
           color: highlighted ? scheme.primary : scheme.outlineVariant,
           width: highlighted ? 2 : 1,
@@ -496,9 +495,8 @@ class _PlanComparisonCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                 ),
                 if (activeLabel != null)
