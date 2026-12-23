@@ -2,12 +2,15 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/l10n/bilingual.dart';
+import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/emulator_badge.dart';
+import '../../core/widgets/ui_kit.dart';
 import '../../features/jobs/presentation/student_applications_tab.dart';
 import '../../features/jobs/presentation/student_jobs_tab.dart';
 import '../../features/profile/presentation/student_profile_tab.dart';
 import '../../features/settings/presentation/locale_controller.dart';
 import '../../features/timetable/presentation/student_timetable_tab.dart';
+import '../../features/notifications/presentation/inbox_bell.dart';
 
 class StudentShell extends StatefulWidget {
   const StudentShell({
@@ -58,14 +61,8 @@ class _StudentShellState extends State<StudentShell> {
         onNavigateToTimetable: () => setState(() => _index = 1),
         onNavigateToProfile: () => setState(() => _index = 3),
       ),
-      StudentTimetableTab(
-        db: widget.db,
-        uid: widget.uid,
-      ),
-      StudentApplicationsTab(
-        db: widget.db,
-        uid: widget.uid,
-      ),
+      StudentTimetableTab(db: widget.db, uid: widget.uid),
+      StudentApplicationsTab(db: widget.db, uid: widget.uid),
       StudentProfileTab(
         db: widget.db,
         uid: widget.uid,
@@ -79,9 +76,38 @@ class _StudentShellState extends State<StudentShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(titles[_index]),
+        title: Row(
+          children: [
+            const AppLogo(size: 34),
+            const SizedBox(width: 10),
+            Flexible(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [...previous, ?current],
+                ),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: animation.drive(
+                      Tween(begin: const Offset(0, 0.3), end: Offset.zero),
+                    ),
+                    child: child,
+                  ),
+                ),
+                child: Text(
+                  titles[_index],
+                  key: ValueKey(_index),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
+        ),
         actions: [
           const EmulatorEnvironmentBadge(),
+          InboxBell(db: widget.db, uid: widget.uid, isOrganization: false),
           if (tutorialAction != null)
             IconButton(
               tooltip: tr(
@@ -94,10 +120,15 @@ class _StudentShellState extends State<StudentShell> {
             ),
         ],
       ),
-      body: SafeArea(child: pages[_index]),
+      body: SafeArea(
+        child: LazyTabStack(index: _index, children: pages),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: (i) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          setState(() => _index = i);
+        },
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.work_outline),

@@ -4,9 +4,10 @@ import '../../app/app_theme.dart';
 
 /// Scrollable page body shared by the initial screens.
 class AppPage extends StatelessWidget {
-  const AppPage({super.key, required this.children});
+  const AppPage({super.key, required this.children, this.maxWidth = 640});
 
   final List<Widget> children;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -15,7 +16,7 @@ class AppPage extends StatelessWidget {
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: BoxConstraints(maxWidth: maxWidth),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: children,

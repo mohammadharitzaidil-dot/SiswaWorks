@@ -345,6 +345,52 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // In-app inbox. There is no server, so a message is written by the user
+    // who caused it, and is only allowed when it matches a real application
+    // change. Ids are fixed per application and event, so each event can
+    // create at most one message.
+    match /inbox/{uid}/items/{itemId} {
+      function validInboxItem(d) {
+        let appPath = /databases/$(database)/documents/applications/$(d.applicationId);
+        let app = get(appPath).data;
+        return d.keys().hasOnly(['type', 'jobId', 'applicationId', 'jobTitle',
+            'actorName', 'senderUid', 'createdAt', 'read'])
+          && d.applicationId is string
+          && d.applicationId.size() > 0
+          && d.applicationId.size() <= 300
+          && d.senderUid == request.auth.uid
+          && d.createdAt == request.time
+          && d.read == false
+          && d.jobId == app.jobId
+          && d.jobTitle == app.jobTitle
+          && d.actorName is string
+          && d.actorName.size() <= 160
+          && (
+            // Student -> organiser: "X applied for your job".
+            (d.type == 'application_submitted'
+              && itemId == d.applicationId + '_submitted'
+              && app.studentId == request.auth.uid
+              && app.ownerOrgUid == uid
+              && d.actorName == app.displayName)
+            ||
+            // Organiser -> student: the decision on their application.
+            (d.type in ['application_accepted', 'application_rejected']
+              && itemId == d.applicationId + '_decision'
+              && app.ownerOrgUid == request.auth.uid
+              && app.studentId == uid
+              && ((d.type == 'application_accepted' && app.status == 'accepted')
+                || (d.type == 'application_rejected' && app.status == 'rejected')))
+          );
+      }
+
+      allow get, list: if isOwner(uid);
+      allow create: if isVerifiedUser() && validInboxItem(request.resource.data);
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+      allow delete: if isOwner(uid);
+    }
+
     match /admins/{uid} {
       allow get: if isOwner(uid);
     }
@@ -526,8 +572,6 @@ service cloud.firestore {
             && request.time < resource.data.deadlineAt
             && resource.data.deadlineAt <= resource.data.startsAt
             && resource.data.startsAt < resource.data.endsAt
-            && (resource.data.startsAt + duration.value(8, 'h')).date()
-              == (resource.data.endsAt + duration.value(8, 'h')).date()
             && request.resource.data.updatedAt == request.time
             && request.resource.data.publishedAt == request.time
             && request.resource.data.publishedMonthKey == monthlyKey(request.time)

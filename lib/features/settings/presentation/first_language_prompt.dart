@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/widgets/app_logo.dart';
 import '../../../l10n/app_localizations.dart';
 import 'locale_controller.dart';
 
@@ -15,6 +16,7 @@ class FirstLanguagePrompt extends StatelessWidget {
       canPop: false,
       child: AlertDialog(
         scrollable: true,
+        icon: const AppLogo(size: 64),
         title: Text(strings.settingsFirstLanguage),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -28,13 +30,17 @@ class FirstLanguagePrompt extends StatelessWidget {
                   : () => controller.setLanguage('en'),
               child: Text(strings.settingsEnglish),
             ),
+            const SizedBox(height: 8),
             OutlinedButton(
               onPressed: controller.isBusy
                   ? null
                   : () => controller.setLanguage('ms'),
               child: Text(strings.settingsMalay),
             ),
-            if (controller.isBusy) const LinearProgressIndicator(),
+            if (controller.isBusy) ...const [
+              SizedBox(height: 16),
+              LinearProgressIndicator(),
+            ],
             if (controller.failure != null) ...[
               Text(
                 controller.failure == LocaleFailure.load

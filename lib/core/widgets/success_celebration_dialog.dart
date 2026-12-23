@@ -27,10 +27,8 @@ class SuccessCelebrationDialog extends StatefulWidget {
     await showDialog<void>(
       context: context,
       barrierDismissible: true,
-      builder: (_) => SuccessCelebrationDialog(
-        title: title,
-        subtitle: subtitle,
-      ),
+      builder: (_) =>
+          SuccessCelebrationDialog(title: title, subtitle: subtitle),
     );
   }
 
@@ -114,17 +112,15 @@ class _SuccessCelebrationDialogState extends State<SuccessCelebrationDialog>
               Text(
                 widget.title,
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: AppSpacing.small),
               Text(
                 widget.subtitle,
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: AppSpacing.large),
               Wrap(
@@ -135,15 +131,11 @@ class _SuccessCelebrationDialogState extends State<SuccessCelebrationDialog>
                   OutlinedButton.icon(
                     onPressed: _replay,
                     icon: const Icon(Icons.replay_outlined, size: 18),
-                    label: Text(
-                      tr(context, en: 'Replay', ms: 'Main Semula'),
-                    ),
+                    label: Text(tr(context, en: 'Replay', ms: 'Main Semula')),
                   ),
                   FilledButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: Text(
-                      tr(context, en: 'Continue', ms: 'Teruskan'),
-                    ),
+                    child: Text(tr(context, en: 'Continue', ms: 'Teruskan')),
                   ),
                 ],
               ),
@@ -182,11 +174,7 @@ class _CelebrationPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3.0 * (1.0 - confettiProgress)
         ..color = primaryColor.withValues(alpha: 1.0 - confettiProgress);
-      canvas.drawCircle(
-        center,
-        32 + 46 * confettiProgress,
-        ringPaint,
-      );
+      canvas.drawCircle(center, 32 + 46 * confettiProgress, ringPaint);
     }
 
     // 2. Radial confetti particles
@@ -194,11 +182,12 @@ class _CelebrationPainter extends CustomPainter {
       primaryColor,
       accentColor,
       secondaryColor,
-      Colors.teal.shade400,
+      Colors.lightBlue.shade300,
     ];
     const particleCount = 20;
     for (var i = 0; i < particleCount; i++) {
-      final angle = (2 * math.pi * i) / particleCount + (i.isEven ? 0.12 : -0.1);
+      final angle =
+          (2 * math.pi * i) / particleCount + (i.isEven ? 0.12 : -0.1);
       final maxRadius = i.isEven ? 74.0 : 58.0;
       final dist = 24.0 + maxRadius * confettiProgress;
       final fade = (1.0 - confettiProgress * 0.85).clamp(0.0, 1.0);
@@ -231,8 +220,7 @@ class _CelebrationPainter extends CustomPainter {
     final clampedScale = badgeScale.clamp(0.0, 1.35);
     if (clampedScale > 0) {
       final radius = 38.0 * clampedScale;
-      final glowPaint = Paint()
-        ..color = primaryColor.withValues(alpha: 0.16);
+      final glowPaint = Paint()..color = primaryColor.withValues(alpha: 0.16);
       canvas.drawCircle(center, radius + 9, glowPaint);
 
       final circlePaint = Paint()..color = primaryColor;
@@ -255,17 +243,11 @@ class _CelebrationPainter extends CustomPainter {
       final path = Path()..moveTo(p1.dx, p1.dy);
       if (checkProgress <= 0.45) {
         final t = checkProgress / 0.45;
-        path.lineTo(
-          p1.dx + (p2.dx - p1.dx) * t,
-          p1.dy + (p2.dy - p1.dy) * t,
-        );
+        path.lineTo(p1.dx + (p2.dx - p1.dx) * t, p1.dy + (p2.dy - p1.dy) * t);
       } else {
         path.lineTo(p2.dx, p2.dy);
         final t = (checkProgress - 0.45) / 0.55;
-        path.lineTo(
-          p2.dx + (p3.dx - p2.dx) * t,
-          p2.dy + (p3.dy - p2.dy) * t,
-        );
+        path.lineTo(p2.dx + (p3.dx - p2.dx) * t, p2.dy + (p3.dy - p2.dy) * t);
       }
       canvas.drawPath(path, checkPaint);
     }

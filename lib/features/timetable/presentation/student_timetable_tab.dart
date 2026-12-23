@@ -3,14 +3,12 @@ import 'package:flutter/material.dart';
 
 import '../../../app/app_theme.dart';
 import '../../../core/l10n/bilingual.dart';
+import '../../../core/widgets/skeleton.dart';
+import '../../../core/widgets/ui_kit.dart';
 import '../domain/class_session.dart';
 
 class StudentTimetableTab extends StatefulWidget {
-  const StudentTimetableTab({
-    super.key,
-    required this.db,
-    required this.uid,
-  });
+  const StudentTimetableTab({super.key, required this.db, required this.uid});
 
   final FirebaseFirestore db;
   final String uid;
@@ -22,6 +20,17 @@ class StudentTimetableTab extends StatefulWidget {
 class _StudentTimetableTabState extends State<StudentTimetableTab> {
   bool _busy = false;
   String? _feedback;
+  int _attempt = 0;
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _metaStream = _metaRef
+      .snapshots();
+  late Stream<QuerySnapshot<Map<String, dynamic>>> _sessionsStream =
+      _sessionsRef.snapshots();
+
+  void _retry() => setState(() {
+    _attempt++;
+    _metaStream = _metaRef.snapshots();
+    _sessionsStream = _sessionsRef.snapshots();
+  });
 
   DocumentReference<Map<String, dynamic>> get _metaRef =>
       widget.db.collection('timetables').doc(widget.uid);
@@ -139,39 +148,37 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: _metaRef.snapshots(),
+      key: ValueKey(_attempt),
+      stream: _metaStream,
       builder: (context, metaSnap) {
         final meta = TimetableMeta.fromFirestore(metaSnap.data);
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _sessionsRef.snapshots(),
+          stream: _sessionsStream,
           builder: (context, sessionSnap) {
             if (metaSnap.hasError || sessionSnap.hasError) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(AppSpacing.large),
-                  child: Text(
-                    tr(
-                      context,
-                      en: 'Could not load your timetable.',
-                      ms: 'Jadual kuliah gagal dimuatkan.',
-                    ),
-                  ),
+              return StateMessage.error(
+                context: context,
+                title: tr(
+                  context,
+                  en: 'Could not load your timetable',
+                  ms: 'Jadual kuliah gagal dimuatkan',
                 ),
+                onRetry: _retry,
               );
             }
-            if (!sessionSnap.hasData) {
-              return const Center(child: CircularProgressIndicator());
+            // The status banner must not flash "unconfirmed" before it is known.
+            if (!metaSnap.hasData || !sessionSnap.hasData) {
+              return const TimetableSkeleton();
             }
 
-            final sessions = sessionSnap.data!.docs
-                .map(ClassSession.fromFirestore)
-                .toList()
-              ..sort((a, b) {
-                final dayCompare = a.dayOfWeek.compareTo(b.dayOfWeek);
-                return dayCompare != 0
-                    ? dayCompare
-                    : a.startMinute.compareTo(b.startMinute);
-              });
+            final sessions =
+                sessionSnap.data!.docs.map(ClassSession.fromFirestore).toList()
+                  ..sort((a, b) {
+                    final dayCompare = a.dayOfWeek.compareTo(b.dayOfWeek);
+                    return dayCompare != 0
+                        ? dayCompare
+                        : a.startMinute.compareTo(b.startMinute);
+                  });
 
             final grouped = <int, List<ClassSession>>{};
             for (final s in sessions) {
@@ -188,10 +195,10 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
                 ),
                 children: [
                   Card(
-                    elevation: 0,
-                    color: meta.confirmed
-                        ? scheme.primaryContainer
-                        : scheme.secondaryContainer,
+                    color: toneColors(
+                      context,
+                      meta.confirmed ? Tone.success : Tone.warning,
+                    ).bg,
                     child: Padding(
                       padding: const EdgeInsets.all(AppSpacing.medium),
                       child: Column(
@@ -203,9 +210,10 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
                                 meta.confirmed
                                     ? Icons.verified_outlined
                                     : Icons.info_outline,
-                                color: meta.confirmed
-                                    ? scheme.onPrimaryContainer
-                                    : scheme.onSecondaryContainer,
+                                color: toneColors(
+                                  context,
+                                  meta.confirmed ? Tone.success : Tone.warning,
+                                ).fg,
                               ),
                               const SizedBox(width: AppSpacing.small),
                               Expanded(
@@ -248,7 +256,7 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
                           if (meta.updatedAt != null) ...[
                             const SizedBox(height: 4),
                             Text(
-                              '${tr(context, en: 'Last updated', ms: 'Kemas kini terakhir')}: ${formatMytDateTime(meta.updatedAt)} (MYT)',
+                              '${tr(context, en: 'Last updated', ms: 'Kemas kini terakhir')}: ${friendlyMytDateTime(context, meta.updatedAt)}',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
@@ -303,50 +311,21 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
                   ),
                   if (_feedback != null) ...[
                     const SizedBox(height: AppSpacing.small),
-                    Card(
-                      elevation: 0,
-                      color: scheme.surfaceContainerHighest,
-                      child: Padding(
-                        padding: const EdgeInsets.all(AppSpacing.medium),
-                        child: Text(_feedback!),
-                      ),
-                    ),
+                    NoticeBanner(message: _feedback!),
                   ],
                   const SizedBox(height: AppSpacing.medium),
                   if (sessions.isEmpty)
-                    Card(
-                      elevation: 0,
-                      color: scheme.surfaceContainerLow,
-                      child: Padding(
-                        padding: const EdgeInsets.all(AppSpacing.large),
-                        child: Column(
-                          children: [
-                            Icon(
-                              Icons.event_available_outlined,
-                              size: 44,
-                              color: scheme.primary,
-                            ),
-                            const SizedBox(height: AppSpacing.small),
-                            Text(
-                              tr(
-                                context,
-                                en: 'No weekly classes added yet',
-                                ms: 'Tiada sesi kuliah mingguan ditambah',
-                              ),
-                              style: Theme.of(context).textTheme.titleMedium,
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              tr(
-                                context,
-                                en: 'Tap "Add Class" to enter your lecture/lab slots in MYT, or confirm zero classes above.',
-                                ms: 'Tekan "Tambah Kuliah" untuk memasukkan waktu kuliah/makmal dalam MYT, atau sahkan tiada kuliah di atas.',
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
+                    StateMessage(
+                      icon: Icons.event_available_outlined,
+                      title: tr(
+                        context,
+                        en: 'No weekly classes added yet',
+                        ms: 'Tiada sesi kuliah mingguan ditambah',
+                      ),
+                      message: tr(
+                        context,
+                        en: 'Tap "Add Class" to enter your lecture/lab slots in MYT, or confirm zero classes above.',
+                        ms: 'Tekan "Tambah Kuliah" untuk memasukkan waktu kuliah/makmal dalam MYT, atau sahkan tiada kuliah di atas.',
                       ),
                     )
                   else
@@ -367,61 +346,12 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
                           ),
                         ),
                         for (final session in grouped[day]!)
-                          Card(
-                            margin: const EdgeInsets.only(
-                              bottom: AppSpacing.small,
-                            ),
-                            child: ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor: scheme.secondaryContainer,
-                                child: Text(
-                                  weekdayLabel(context, day, short: true),
-                                  style: Theme.of(context).textTheme.labelMedium
-                                      ?.copyWith(
-                                        color: scheme.onSecondaryContainer,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                ),
-                              ),
-                              title: Text(
-                                '${session.courseCode} · ${session.title}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(
-                                session.location.isEmpty
-                                    ? '${session.formattedTimeRange} (MYT)'
-                                    : '${session.formattedTimeRange} (MYT) · ${session.location}',
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: tr(
-                                      context,
-                                      en: 'Edit class',
-                                      ms: 'Sunting kuliah',
-                                    ),
-                                    icon: const Icon(Icons.edit_outlined),
-                                    onPressed: _busy
-                                        ? null
-                                        : () => _openEditor(session),
-                                  ),
-                                  IconButton(
-                                    tooltip: tr(
-                                      context,
-                                      en: 'Delete class',
-                                      ms: 'Padam kuliah',
-                                    ),
-                                    icon: const Icon(Icons.delete_outline),
-                                    onPressed: _busy
-                                        ? null
-                                        : () => _deleteSession(session),
-                                  ),
-                                ],
-                              ),
-                            ),
+                          _SessionCard(
+                            session: session,
+                            onEdit: _busy ? null : () => _openEditor(session),
+                            onDelete: _busy
+                                ? null
+                                : () => _deleteSession(session),
                           ),
                       ],
                 ],
@@ -429,9 +359,7 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
               floatingActionButton: FloatingActionButton.extended(
                 onPressed: _busy ? null : () => _openEditor(),
                 icon: const Icon(Icons.add),
-                label: Text(
-                  tr(context, en: 'Add Class', ms: 'Tambah Kuliah'),
-                ),
+                label: Text(tr(context, en: 'Add Class', ms: 'Tambah Kuliah')),
               ),
             );
           },
@@ -441,11 +369,93 @@ class _StudentTimetableTabState extends State<StudentTimetableTab> {
   }
 }
 
-class _ClassSessionEditorSheet extends StatefulWidget {
-  const _ClassSessionEditorSheet({
-    required this.sessionsRef,
-    this.existing,
+class _SessionCard extends StatelessWidget {
+  const _SessionCard({
+    required this.session,
+    required this.onEdit,
+    required this.onDelete,
   });
+
+  final ClassSession session;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        onTap: onEdit,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 4, 12),
+          child: Row(
+            children: [
+              Column(
+                children: [
+                  Text(
+                    formatMinutesOfDay(session.startMinute),
+                    style: textTheme.titleSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  Text(
+                    formatMinutesOfDay(session.endMinute),
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              Container(
+                width: 4,
+                height: 40,
+                margin: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      session.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      session.location.isEmpty
+                          ? session.courseCode
+                          : '${session.courseCode} · ${session.location}',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: tr(context, en: 'Delete class', ms: 'Padam kuliah'),
+                icon: const Icon(Icons.delete_outline),
+                onPressed: onDelete,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ClassSessionEditorSheet extends StatefulWidget {
+  const _ClassSessionEditorSheet({required this.sessionsRef, this.existing});
 
   final CollectionReference<Map<String, dynamic>> sessionsRef;
   final ClassSession? existing;
@@ -586,7 +596,11 @@ class _ClassSessionEditorSheetState extends State<_ClassSessionEditorSheet> {
           children: [
             Text(
               widget.existing == null
-                  ? tr(context, en: 'Add Class Session', ms: 'Tambah Sesi Kuliah')
+                  ? tr(
+                      context,
+                      en: 'Add Class Session',
+                      ms: 'Tambah Sesi Kuliah',
+                    )
                   : tr(
                       context,
                       en: 'Edit Class Session',

@@ -6,12 +6,25 @@ import 'package:siswaworks/app/main_app.dart';
 import 'package:siswaworks/features/auth/domain/auth_failure.dart';
 import 'package:siswaworks/features/auth/domain/auth_session.dart';
 import 'package:siswaworks/features/auth/presentation/auth_controller.dart';
+import 'package:siswaworks/features/auth/presentation/landing_screen.dart';
 import 'package:siswaworks/features/settings/presentation/locale_controller.dart';
 
 import '../../support/fake_auth_repository.dart';
 import '../../support/memory_locale_store.dart';
 
 void main() {
+  /// Leaves the landing page for the sign-in form.
+  Future<void> openLogin(WidgetTester tester) async {
+    expect(find.byType(LandingScreen), findsOneWidget);
+    final button = find.descendant(
+      of: find.byType(LandingScreen),
+      matching: find.byType(FilledButton),
+    );
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> mount(
     WidgetTester tester,
     FakeAuthRepository repo, {
@@ -30,6 +43,7 @@ void main() {
       MainApp(localeController: locale, authController: auth),
     );
     await tester.pumpAndSettle();
+    if (repo.current == null) await openLogin(tester);
   }
 
   Future<void> fill(WidgetTester tester) async {
@@ -85,6 +99,7 @@ void main() {
       expect(find.byKey(const ValueKey('login-password')), findsNothing);
       await tester.tap(find.text('Log out'));
       await tester.pumpAndSettle();
+      await openLogin(tester);
       expect(find.text('Log in to SiswaWorks'), findsOneWidget);
       final email = tester.widget<TextFormField>(
         find.byKey(const ValueKey('login-email')),
@@ -125,6 +140,7 @@ void main() {
     await tester.pumpAndSettle();
     repo.emit(null);
     await tester.pumpAndSettle();
+    await openLogin(tester);
     expect(find.text('Log in to SiswaWorks'), findsOneWidget);
     expect(find.text('old@example.com'), findsNothing);
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
@@ -218,6 +234,51 @@ void main() {
       expect(find.text('Log in to SiswaWorks'), findsOneWidget);
     },
   );
+
+  testWidgets('landing page has one button that opens sign in and back', (
+    tester,
+  ) async {
+    final repo = FakeAuthRepository();
+    final locale = LocaleController(store: MemoryLocaleStore('en'));
+    final auth = AuthController(repository: repo);
+    addTearDown(() async {
+      auth.dispose();
+      locale.dispose();
+      await repo.dispose();
+    });
+    await locale.load();
+    await auth.start();
+    await tester.pumpWidget(
+      MainApp(localeController: locale, authController: auth),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Get started'), findsOneWidget);
+    expect(find.byType(OutlinedButton), findsNothing);
+    expect(find.byKey(const ValueKey('login-email')), findsNothing);
+
+    await tester.ensureVisible(find.text('Get started'));
+    await tester.tap(find.text('Get started'));
+    await tester.pumpAndSettle();
+    expect(find.text('Log in to SiswaWorks'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LandingScreen), findsOneWidget);
+  });
+
+  testWidgets('registration can switch between student and organisation', (
+    tester,
+  ) async {
+    await mount(tester, FakeAuthRepository());
+    await tester.ensureVisible(find.text('Register as an individual'));
+    await tester.tap(find.text('Register as an individual'));
+    await tester.pumpAndSettle();
+    expect(find.text('Jobs that fit your timetable'), findsOneWidget);
+    await tester.tap(find.text('Organisation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Register an organization'), findsOneWidget);
+    expect(find.text('Post jobs to students'), findsOneWidget);
+  });
 
   for (final code in ['en', 'ms']) {
     testWidgets(

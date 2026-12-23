@@ -88,33 +88,72 @@ void main() {
     expect(eval.requiresApplyWarning, isFalse);
   });
 
-  test('blocks Recommended when timetable is unconfirmed or skills missing', () {
-    final job = _sampleJob(
-      id: 'skilled',
-      startsAt: mondayBackToBackStart,
-      endsAt: mondayBackToBackEnd,
-      requiredSkillIds: const ['photography', 'event_crew'],
-    );
+  JobMatchEvaluation evaluateMonday8To10(DateTime start, DateTime end) =>
+      JobMatchingEngine.evaluate(
+        job: _sampleJob(id: 'long', startsAt: start, endsAt: end),
+        timetableConfirmed: true,
+        classSessions: const [mondayClass8To10],
+        studentSkillIds: const {},
+        preferredCategoryIds: const {},
+      );
 
-    final unconfirmed = JobMatchingEngine.buildRecommended(
-      openJobs: [job],
-      timetableConfirmed: false,
-      classSessions: const [],
-      studentSkillIds: const {'photography', 'event_crew'},
-      preferredCategoryIds: const {},
+  test('a job lasting months clashes only within its daily hours', () {
+    expect(
+      evaluateMonday8To10(
+        fromMytComponents(2026, 12, 29, 14),
+        fromMytComponents(2027, 2, 28, 18),
+      ).hasClassClash,
+      isFalse,
     );
-    expect(unconfirmed, isEmpty);
-
-    final missingSkillEval = JobMatchingEngine.evaluate(
-      job: job,
-      timetableConfirmed: true,
-      classSessions: const [],
-      studentSkillIds: const {'event_crew'},
-      preferredCategoryIds: const {},
+    expect(
+      evaluateMonday8To10(
+        fromMytComponents(2026, 12, 29, 9),
+        fromMytComponents(2027, 2, 28, 17),
+      ).hasClassClash,
+      isTrue,
     );
-    expect(missingSkillEval.missingSkillIds, ['photography']);
-    expect(missingSkillEval.isEligibleForRecommended, isFalse);
   });
+
+  test('an overnight shift clashes with a class the next morning', () {
+    expect(
+      evaluateMonday8To10(
+        fromMytComponents(2026, 12, 13, 22),
+        fromMytComponents(2026, 12, 14, 9),
+      ).hasClassClash,
+      isTrue,
+    );
+  });
+
+  test(
+    'blocks Recommended when timetable is unconfirmed or skills missing',
+    () {
+      final job = _sampleJob(
+        id: 'skilled',
+        startsAt: mondayBackToBackStart,
+        endsAt: mondayBackToBackEnd,
+        requiredSkillIds: const ['photography', 'event_crew'],
+      );
+
+      final unconfirmed = JobMatchingEngine.buildRecommended(
+        openJobs: [job],
+        timetableConfirmed: false,
+        classSessions: const [],
+        studentSkillIds: const {'photography', 'event_crew'},
+        preferredCategoryIds: const {},
+      );
+      expect(unconfirmed, isEmpty);
+
+      final missingSkillEval = JobMatchingEngine.evaluate(
+        job: job,
+        timetableConfirmed: true,
+        classSessions: const [],
+        studentSkillIds: const {'event_crew'},
+        preferredCategoryIds: const {},
+      );
+      expect(missingSkillEval.missingSkillIds, ['photography']);
+      expect(missingSkillEval.isEligibleForRecommended, isFalse);
+    },
+  );
 
   test('sorts active Premium organiser jobs first in Recommended', () {
     final regularSoon = _sampleJob(

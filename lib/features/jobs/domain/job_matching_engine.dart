@@ -46,32 +46,42 @@ abstract final class JobMatchingEngine {
     if (job.startsAt != null && job.endsAt != null) {
       final startMyt = toMyt(job.startsAt!);
       final endMyt = toMyt(job.endsAt!);
-      // Compare against every MYT calendar date covered by the shift.
-      var cursorDay = DateTime.utc(
+      final startDay = DateTime.utc(
         startMyt.year,
         startMyt.month,
         startMyt.day,
       );
-      final lastDay = DateTime.utc(endMyt.year, endMyt.month, endMyt.day);
+      // The start and end times are the daily working hours, so a job lasting
+      // weeks or months does not occupy the hours in between. Hours that end
+      // at or before the start time run past midnight.
+      final startOffset = startMyt.difference(startDay);
+      var endOffset = Duration(hours: endMyt.hour, minutes: endMyt.minute);
+      if (endOffset <= startOffset) endOffset += const Duration(days: 1);
 
-      while (!cursorDay.isAfter(lastDay)) {
-        final weekday = cursorDay.weekday;
-        for (final session in classSessions) {
-          if (session.dayOfWeek != weekday) continue;
-          final classStart = cursorDay.add(
-            Duration(minutes: session.startMinute),
-          );
-          final classEnd = cursorDay.add(
-            Duration(minutes: session.endMinute),
-          );
-          // Exact half-open interval overlap: jobStart < classEnd && classStart < jobEnd
-          if (startMyt.isBefore(classEnd) && classStart.isBefore(endMyt)) {
-            if (!clashes.any((existing) => existing.id == session.id)) {
+      // Classes repeat weekly, so the first seven working days cover them all.
+      for (var i = 0; i < 7; i++) {
+        final workDay = startDay.add(Duration(days: i));
+        final workStart = workDay.add(startOffset);
+        final workEnd = workDay.add(endOffset);
+        if (!workStart.isBefore(endMyt)) break;
+        for (final classDay in [
+          workDay,
+          workDay.add(const Duration(days: 1)),
+        ]) {
+          for (final session in classSessions) {
+            if (session.dayOfWeek != classDay.weekday) continue;
+            final classStart = classDay.add(
+              Duration(minutes: session.startMinute),
+            );
+            final classEnd = classDay.add(Duration(minutes: session.endMinute));
+            // Exact half-open interval overlap.
+            if (workStart.isBefore(classEnd) &&
+                classStart.isBefore(workEnd) &&
+                !clashes.any((existing) => existing.id == session.id)) {
               clashes.add(session);
             }
           }
         }
-        cursorDay = cursorDay.add(const Duration(days: 1));
       }
     }
 
@@ -81,12 +91,10 @@ abstract final class JobMatchingEngine {
     ];
 
     final isPremium =
-        job.isPremiumSnapshot ||
-        activePremiumOrgUids.contains(job.ownerOrgUid);
+        job.isPremiumSnapshot || activePremiumOrgUids.contains(job.ownerOrgUid);
 
     final matchesPreferred =
-        job.categoryId != null &&
-        preferredCategoryIds.contains(job.categoryId);
+        job.categoryId != null && preferredCategoryIds.contains(job.categoryId);
 
     return JobMatchEvaluation(
       job: job,

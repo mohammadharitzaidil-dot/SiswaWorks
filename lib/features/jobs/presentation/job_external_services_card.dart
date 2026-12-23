@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../app/app_theme.dart';
 import '../../../core/catalog/uthm_catalog.dart';
 import '../../../core/l10n/bilingual.dart';
+import '../../../core/widgets/skeleton.dart';
 import '../../../core/services/open_meteo_service.dart';
 import '../domain/job_listing.dart';
 
@@ -80,9 +81,8 @@ class _JobExternalServicesCardState extends State<JobExternalServicesCard> {
             en: 'Campus Location & Shift Weather',
             ms: 'Peta Lokasi Kampus & Cuaca Syif',
           ),
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: AppSpacing.small),
         Card(
@@ -105,15 +105,15 @@ class _JobExternalServicesCardState extends State<JobExternalServicesCard> {
                           initialCenter: center,
                           initialZoom: 16.0,
                           interactionOptions: const InteractionOptions(
-                            flags: InteractiveFlag.pinchZoom |
+                            flags:
+                                InteractiveFlag.pinchZoom |
                                 InteractiveFlag.drag |
                                 InteractiveFlag.doubleTapZoom,
                           ),
                         ),
                         children: [
                           TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.siswaworks.app',
                             errorTileCallback: (tile, error, stackTrace) {
                               if (mounted && !_tileLoadError) {
@@ -192,9 +192,8 @@ class _JobExternalServicesCardState extends State<JobExternalServicesCard> {
                   children: [
                     Text(
                       venue.label(context),
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                      style: Theme.of(context).textTheme.labelLarge
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
                       '${venue.campusLabel(context)} · ${venue.latitude.toStringAsFixed(4)}°N, ${venue.longitude.toStringAsFixed(4)}°E',
@@ -203,9 +202,8 @@ class _JobExternalServicesCardState extends State<JobExternalServicesCard> {
                     const SizedBox(height: 2),
                     Text(
                       '© OpenStreetMap contributors',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
                     ),
                   ],
                 ),
@@ -242,23 +240,8 @@ class _JobExternalServicesCardState extends State<JobExternalServicesCard> {
             future: _forecastFuture,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
-                return Card(
-                  elevation: 0,
-                  color: scheme.surfaceContainerLow,
-                  child: ListTile(
-                    leading: const SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2.5),
-                    ),
-                    title: Text(
-                      tr(
-                        context,
-                        en: 'Checking Open-Meteo outdoor forecast…',
-                        ms: 'Menyemak ramalan cuaca luar Open-Meteo…',
-                      ),
-                    ),
-                  ),
+                return const SkeletonShimmer(
+                  child: SkeletonBox(height: 88, radius: AppSpacing.cardRadius),
                 );
               }
 

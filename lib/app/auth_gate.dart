@@ -1,13 +1,15 @@
 import '../features/auth/data/firebase_auth_repository.dart';
+import 'app_theme.dart';
 import 'onboarding_gate.dart';
 
 import 'package:flutter/material.dart';
 
+import '../core/widgets/app_logo.dart';
 import '../core/widgets/app_message.dart';
 import '../core/widgets/app_page.dart';
 import '../features/auth/presentation/account_screen.dart';
 import '../features/auth/presentation/auth_controller.dart';
-import '../features/auth/presentation/login_screen.dart';
+import '../features/auth/presentation/landing_screen.dart';
 import '../features/settings/presentation/locale_controller.dart';
 import '../l10n/app_localizations.dart';
 import '../features/settings/presentation/first_language_prompt.dart';
@@ -29,17 +31,24 @@ class AuthGate extends StatelessWidget {
       return Scaffold(
         body: Stack(
           children: [
-            const ModalBarrier(dismissible: false, color: Colors.black54),
+            const DecoratedBox(
+              decoration: BoxDecoration(gradient: AppTheme.brandGradient),
+              child: SizedBox.expand(),
+            ),
             FirstLanguagePrompt(controller: localeController),
           ],
         ),
       );
     }
     return switch (authController.status) {
+      // Continues the violet launch splash so start-up reads as one screen.
       AuthStatus.loading => Scaffold(
-        body: Center(
-          child: CircularProgressIndicator(
-            semanticsLabel: strings.authRestoringSession,
+        body: DecoratedBox(
+          decoration: const BoxDecoration(gradient: AppTheme.brandGradient),
+          child: Semantics(
+            label: strings.authRestoringSession,
+            liveRegion: true,
+            child: const Center(child: AppLogo(size: 112)),
           ),
         ),
       ),
@@ -55,7 +64,7 @@ class AuthGate extends StatelessWidget {
           ],
         ),
       ),
-      AuthStatus.signedOut => LoginScreen(
+      AuthStatus.signedOut => WelcomeFlow(
         authController: authController,
         localeController: localeController,
       ),

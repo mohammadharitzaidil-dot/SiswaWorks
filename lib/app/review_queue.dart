@@ -2,6 +2,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/widgets/skeleton.dart';
+import '../core/widgets/ui_kit.dart';
+
 String _t(BuildContext c, String ms, String en) =>
     Localizations.localeOf(c).languageCode == 'ms' ? ms : en;
 
@@ -28,7 +31,7 @@ class ReviewQueue extends StatelessWidget {
             );
           }
           if (!s.hasData) {
-            return const Center(child: CircularProgressIndicator());
+            return const CardListSkeleton();
           }
           final docs = s.data!.docs.toList()
             ..sort(
@@ -37,10 +40,9 @@ class ReviewQueue extends StatelessWidget {
               ),
             );
           if (docs.isEmpty) {
-            return Center(
-              child: Text(
-                _t(c, 'Tiada permohonan menunggu.', 'No pending requests.'),
-              ),
+            return StateMessage(
+              icon: Icons.task_alt,
+              title: _t(c, 'Tiada permohonan menunggu', 'No pending requests'),
             );
           }
           String normalized(String value) =>
@@ -293,7 +295,9 @@ class _PdfState extends State<_Pdf> {
           );
         }
         if (s.connectionState != ConnectionState.done || !s.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const SkeletonPage(
+            children: [SkeletonBox(height: 520, radius: 12)],
+          );
         }
         final data = s.data!;
         final count = data['count'] as int;

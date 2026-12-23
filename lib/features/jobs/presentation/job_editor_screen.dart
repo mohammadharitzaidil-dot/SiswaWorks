@@ -54,14 +54,14 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
     text: _initial['description'] as String? ?? '',
   );
   late final _venueNoteController = TextEditingController(
-    text: _initial['venue'] as String? ??
-        UthmCatalog.venues.first.nameEn,
+    text: _initial['venue'] as String? ?? UthmCatalog.venues.first.nameEn,
   );
   late final _payController = TextEditingController(
     text: _initial['payAmountSen'] == null
         ? ''
-        : (((_initial['payAmountSen'] as num).toInt()) / 100.0)
-              .toStringAsFixed(2),
+        : (((_initial['payAmountSen'] as num).toInt()) / 100.0).toStringAsFixed(
+            2,
+          ),
   );
   late final _placesController = TextEditingController(
     text: (_initial['requiredCount'] ?? 1).toString(),
@@ -76,6 +76,36 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
   bool _busy = false;
   String? _message;
 
+  /// Validation problems keyed by field, shown on the field and in the summary.
+  Map<String, String> _errors = const {};
+  final _errorCardKey = GlobalKey();
+
+  void _clearErrors(Set<String> fields) {
+    if (!fields.any(_errors.containsKey)) return;
+    setState(
+      () => _errors = {
+        for (final entry in _errors.entries)
+          if (!fields.contains(entry.key)) entry.key: entry.value,
+      },
+    );
+  }
+
+  void _showProblems({Map<String, String> errors = const {}, String? message}) {
+    setState(() {
+      _errors = errors;
+      _message = message;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final card = _errorCardKey.currentContext;
+      if (card == null || !card.mounted) return;
+      Scrollable.ensureVisible(
+        card,
+        alignment: 0.3,
+        duration: const Duration(milliseconds: 300),
+      );
+    });
+  }
+
   @override
   void dispose() {
     _titleController.dispose();
@@ -88,7 +118,9 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
 
   Future<void> _pickDateTime(String key) async {
     final baseMyt = toMyt(
-      _dates[key]?.toDate() ?? DateTime.now().add(const Duration(days: 1)),
+      _dates[key]?.toDate() ??
+          (key == 'endsAt' ? _dates['startsAt']?.toDate() : null) ??
+          DateTime.now().add(const Duration(days: 1)),
     );
     final date = await showDatePicker(
       context: context,
@@ -114,6 +146,7 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
         ),
       );
     });
+    _clearErrors(const {'startsAt', 'endsAt', 'deadlineAt'});
   }
 
   Future<void> _deleteDraft() async {
@@ -167,20 +200,95 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
     }
   }
 
+  String _saveFailedText() => tr(
+    context,
+    en: 'Could not save. Check your connection, then reopen this draft and try again.',
+    ms: 'Gagal menyimpan. Semak sambungan internet, kemudian buka semula draf ini dan cuba lagi.',
+  );
+
+  /// Every unmet publishing condition, mirroring the Firestore publish rule.
+  Map<String, String> _publishErrors() {
+    final startsAt = _dates['startsAt'];
+    final endsAt = _dates['endsAt'];
+    final deadlineAt = _dates['deadlineAt'];
+    return {
+      if (_titleController.text.trim().isEmpty)
+        'title': tr(
+          context,
+          en: 'Enter a job title.',
+          ms: 'Masukkan tajuk kerja.',
+        ),
+      if (_descriptionController.text.trim().isEmpty)
+        'description': tr(
+          context,
+          en: 'Enter a description.',
+          ms: 'Masukkan penerangan kerja.',
+        ),
+      if (startsAt == null)
+        'startsAt': tr(
+          context,
+          en: 'Set the work start.',
+          ms: 'Tetapkan mula kerja.',
+        ),
+      if (endsAt == null)
+        'endsAt': tr(
+          context,
+          en: 'Set the work end.',
+          ms: 'Tetapkan tamat kerja.',
+        )
+      else if (startsAt != null && endsAt.compareTo(startsAt) <= 0)
+        'endsAt': tr(
+          context,
+          en: 'Work end must be after work start.',
+          ms: 'Tamat kerja mesti selepas mula kerja.',
+        ),
+      if (deadlineAt == null)
+        'deadlineAt': tr(
+          context,
+          en: 'Set the application deadline.',
+          ms: 'Tetapkan tarikh tutup permohonan.',
+        )
+      else if (!deadlineAt.toDate().isAfter(DateTime.now()))
+        'deadlineAt': tr(
+          context,
+          en: 'The application deadline has already passed.',
+          ms: 'Tarikh tutup permohonan sudah berlalu.',
+        )
+      else if (startsAt != null && deadlineAt.compareTo(startsAt) > 0)
+        'deadlineAt': tr(
+          context,
+          en: 'The application deadline must not be later than the work start.',
+          ms: 'Tarikh tutup permohonan tidak boleh lewat daripada mula kerja.',
+        ),
+    };
+  }
+
   Future<void> _save({required bool publish}) async {
     final count = int.tryParse(_placesController.text.trim());
     final money = _payController.text.trim();
-    if (count == null ||
-        count <= 0 ||
-        (money.isNotEmpty &&
-            !RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(money))) {
-      setState(
-        () => _message = tr(
+    final errors = <String, String>{
+      if (count == null || count <= 0 || count > 500)
+        'places': tr(
           context,
-          en: 'Check required places and pay amount (RM).',
-          ms: 'Semak bilangan kekosongan dan kadar bayaran (RM).',
+          en: 'Enter 1 to 500 student places.',
+          ms: 'Masukkan 1 hingga 500 kekosongan.',
         ),
-      );
+      if (money.isNotEmpty && !RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(money))
+        'pay': tr(
+          context,
+          en: 'Enter a valid pay amount, e.g. 50.00.',
+          ms: 'Masukkan bayaran yang sah, cth. 50.00.',
+        )
+      else if (publish && (double.tryParse(money) ?? 0) <= 0)
+        'pay': tr(
+          context,
+          en: 'Enter a pay amount above RM0.',
+          ms: 'Masukkan bayaran melebihi RM0.',
+        ),
+      if (publish) ..._publishErrors(),
+    };
+    if (errors.isNotEmpty) {
+      _showProblems(errors: errors);
       return;
     }
 
@@ -210,35 +318,10 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
       'updatedAt': FieldValue.serverTimestamp(),
     };
 
-    if (publish) {
-      final startsAt = _dates['startsAt'];
-      final endsAt = _dates['endsAt'];
-      final deadlineAt = _dates['deadlineAt'];
-      if ((body['title'] as String).isEmpty ||
-          (body['description'] as String).isEmpty ||
-          (body['venue'] as String).isEmpty ||
-          (body['payAmountSen'] as int) <= 0 ||
-          startsAt == null ||
-          endsAt == null ||
-          deadlineAt == null ||
-          !deadlineAt.toDate().isAfter(DateTime.now()) ||
-          deadlineAt.compareTo(startsAt) > 0 ||
-          startsAt.compareTo(endsAt) >= 0 ||
-          formatMytDate(startsAt) != formatMytDate(endsAt)) {
-        setState(
-          () => _message = tr(
-            context,
-            en: 'Complete all fields. Deadline must be in the future and no later than start, and the shift must fit within one Malaysian calendar day.',
-            ms: 'Lengkapkan semua maklumat. Tarikh tutup mesti pada masa hadapan dan sebelum/tepat waktu mula, serta syif mesti dalam satu hari kalendar Malaysia.',
-          ),
-        );
-        return;
-      }
-    }
-
     setState(() {
       _busy = true;
       _message = null;
+      _errors = const {};
     });
     try {
       // Include verified organization officialName if available.
@@ -313,11 +396,7 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
           if (hook != null) {
             await hook(
               context,
-              tr(
-                context,
-                en: 'Job Published!',
-                ms: 'Iklan Kerja Diterbitkan!',
-              ),
+              tr(context, en: 'Job Published!', ms: 'Iklan Kerja Diterbitkan!'),
               tr(
                 context,
                 en: '"$title" is now live for UTHM students.',
@@ -330,16 +409,20 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
       }
 
       if (mounted) Navigator.pop(context);
-    } catch (_) {
+    } on FirebaseException catch (error) {
       if (mounted) {
-        setState(
-          () => _message = tr(
-            context,
-            en: 'Could not save or publish. Check your connection, draft version, approval, and monthly quota.',
-            ms: 'Gagal menyimpan atau menerbitkan. Semak sambungan, versi draf, kelulusan, dan kuota bulanan.',
-          ),
+        _showProblems(
+          message: error.code == 'permission-denied'
+              ? tr(
+                  context,
+                  en: 'The server refused this request. Check your organisation approval and monthly post quota.',
+                  ms: 'Permintaan ditolak oleh pelayan. Semak kelulusan organisasi dan kuota iklan bulanan anda.',
+                )
+              : _saveFailedText(),
         );
       }
+    } catch (_) {
+      if (mounted) _showProblems(message: _saveFailedText());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -370,7 +453,9 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
             controller: _titleController,
             enabled: !_busy,
             maxLength: 160,
+            onChanged: (_) => _clearErrors(const {'title'}),
             decoration: InputDecoration(
+              errorText: _errors['title'],
               labelText: tr(context, en: 'Job Title', ms: 'Tajuk Kerja'),
             ),
           ),
@@ -442,7 +527,9 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
             enabled: !_busy,
             maxLines: 4,
             maxLength: 2000,
+            onChanged: (_) => _clearErrors(const {'description'}),
             decoration: InputDecoration(
+              errorText: _errors['description'],
               labelText: tr(
                 context,
                 en: 'Scope of Duties & Instructions',
@@ -452,6 +539,7 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
           ),
           const SizedBox(height: AppSpacing.small),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: TextField(
@@ -460,7 +548,10 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
+                  onChanged: (_) => _clearErrors(const {'pay'}),
                   decoration: InputDecoration(
+                    errorText: _errors['pay'],
+                    errorMaxLines: 3,
                     labelText: tr(
                       context,
                       en: 'Pay Rate (RM)',
@@ -473,6 +564,7 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
               Expanded(
                 child: DropdownButtonFormField<String>(
                   initialValue: _payBasis,
+                  isExpanded: true,
                   decoration: InputDecoration(
                     labelText: tr(context, en: 'Pay Basis', ms: 'Kadar'),
                   ),
@@ -504,7 +596,9 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
             controller: _placesController,
             enabled: !_busy,
             keyboardType: TextInputType.number,
+            onChanged: (_) => _clearErrors(const {'places'}),
             decoration: InputDecoration(
+              errorText: _errors['places'],
               labelText: tr(
                 context,
                 en: 'Required Student Places',
@@ -519,9 +613,8 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
               en: 'Required Skills (${_requiredSkills.length})',
               ms: 'Kemahiran Diperlukan (${_requiredSkills.length})',
             ),
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 6),
           Wrap(
@@ -548,17 +641,25 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
           Text(
             tr(
               context,
-              en: 'Schedule & Application Deadline (MYT)',
-              ms: 'Jadual Syif & Tarikh Tutup Permohonan (MYT)',
+              en: 'Work Period & Application Deadline (MYT)',
+              ms: 'Tempoh Kerja & Tarikh Tutup Permohonan (MYT)',
             ),
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: AppSpacing.small),
+          const SizedBox(height: 4),
+          Text(
+            tr(
+              context,
+              en: 'A job can last a few hours or several months. For longer jobs, the start and end times are the daily working hours.',
+              ms: 'Kerja boleh berlangsung beberapa jam atau berbulan-bulan. Untuk kerja yang panjang, masa mula dan tamat ialah waktu bekerja setiap hari.',
+            ),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: AppSpacing.medium),
           for (final entry in [
-            ('startsAt', tr(context, en: 'Shift Start', ms: 'Mula Syif')),
-            ('endsAt', tr(context, en: 'Shift End', ms: 'Tamat Syif')),
+            ('startsAt', tr(context, en: 'Work Start', ms: 'Mula Kerja')),
+            ('endsAt', tr(context, en: 'Work End', ms: 'Tamat Kerja')),
             (
               'deadlineAt',
               tr(
@@ -569,22 +670,47 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
             ),
           ])
             Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.small),
-              child: OutlinedButton.icon(
-                onPressed: _busy ? null : () => _pickDateTime(entry.$1),
-                icon: const Icon(Icons.event_outlined),
-                label: Text(
-                  '${entry.$2}: ${formatMytDateTime(_dates[entry.$1])} (MYT)',
+              padding: const EdgeInsets.only(bottom: AppSpacing.medium),
+              child: InkWell(
+                onTap: _busy ? null : () => _pickDateTime(entry.$1),
+                child: InputDecorator(
+                  decoration: InputDecoration(
+                    labelText: entry.$2,
+                    errorText: _errors[entry.$1],
+                    errorMaxLines: 3,
+                    enabled: !_busy,
+                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                    suffixIcon: const Icon(Icons.event_outlined),
+                  ),
+                  child: Text(
+                    _dates[entry.$1] == null
+                        ? tr(
+                            context,
+                            en: 'Choose date & time',
+                            ms: 'Pilih tarikh & masa',
+                          )
+                        : friendlyMytDateTime(
+                            context,
+                            _dates[entry.$1]!.toDate(),
+                          ),
+                  ),
                 ),
               ),
             ),
           const SizedBox(height: AppSpacing.medium),
           if (_busy) const LinearProgressIndicator(),
-          if (_message != null) ...[
+          if (_errors.isNotEmpty || _message != null) ...[
             const SizedBox(height: AppSpacing.small),
-            Text(
-              _message!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            _ErrorCard(
+              key: _errorCardKey,
+              title: _errors.isNotEmpty
+                  ? tr(
+                      context,
+                      en: 'Please fix ${_errors.length} item(s)',
+                      ms: 'Sila betulkan ${_errors.length} perkara',
+                    )
+                  : tr(context, en: 'Something went wrong', ms: 'Ada masalah'),
+              lines: _errors.isNotEmpty ? [..._errors.values] : [_message!],
             ),
           ],
           const SizedBox(height: AppSpacing.medium),
@@ -615,6 +741,61 @@ class _JobEditorScreenState extends State<JobEditorScreen> {
           ),
           const SizedBox(height: AppSpacing.extraLarge),
         ],
+      ),
+    );
+  }
+}
+
+class _ErrorCard extends StatelessWidget {
+  const _ErrorCard({super.key, required this.title, required this.lines});
+
+  final String title;
+  final List<String> lines;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(AppSpacing.medium),
+        decoration: BoxDecoration(
+          color: scheme.errorContainer,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: scheme.error),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.error_outline, color: scheme.error),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  for (final line in lines)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        lines.length > 1 ? '• $line' : line,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -1,13 +1,18 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../../../app/app_theme.dart';
 import '../../../core/catalog/uthm_catalog.dart';
 import '../../../core/l10n/bilingual.dart';
+import '../../../core/widgets/skeleton.dart';
+import '../../../core/widgets/ui_kit.dart';
 import '../domain/job_listing.dart';
 import '../domain/job_matching_engine.dart';
 import 'job_external_services_card.dart';
 import 'organiser_candidates_screen.dart';
+import '../../notifications/data/inbox_repository.dart';
 
 /// Optional builder hook used in Step 4 (OpenStreetMap & Open-Meteo) and Step 5 (Celebration modal).
 typedef JobExternalServicesBuilder = Widget Function(
@@ -49,6 +54,18 @@ class JobDetailScreen extends StatefulWidget {
 }
 
 class _JobDetailScreenState extends State<JobDetailScreen> {
+  int _attempt = 0;
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _jobStream = _jobRef
+      .snapshots();
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _appStream = _appRef
+      .snapshots();
+
+  void _retry() => setState(() {
+    _attempt++;
+    _jobStream = _jobRef.snapshots();
+    _appStream = _appRef.snapshots();
+  });
+
   bool _busy = false;
   String? _message;
 
@@ -146,9 +163,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(
-              tr(ctx, en: 'Apply Anyway', ms: 'Teruskan Memohon'),
-            ),
+            child: Text(tr(ctx, en: 'Apply Anyway', ms: 'Teruskan Memohon')),
           ),
         ],
       ),
@@ -167,6 +182,9 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     });
     try {
       var newlyCreated = false;
+      var organiserUid = '';
+      var jobTitle = '';
+      var studentName = '';
       await widget.db.runTransaction((tx) async {
         if ((await tx.get(_appRef)).exists) return;
         final d = (await tx.get(_jobRef)).data();
@@ -179,9 +197,9 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                 (d['requiredCount'] as num).toInt()) {
           throw StateError('closed');
         }
-        final profile =
-            (await tx.get(widget.db.collection('users').doc(widget.uid)))
-                .data()!;
+        final profile = (await tx.get(
+          widget.db.collection('users').doc(widget.uid),
+        )).data()!;
         tx.set(_appRef, {
           'jobId': widget.jobId,
           'studentId': widget.uid,
@@ -196,8 +214,24 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         tx.update(_jobRef, {
           'applicantCount': (d['applicantCount'] as num).toInt() + 1,
         });
+        organiserUid = d['ownerOrgUid'] as String;
+        jobTitle = d['title'] as String;
+        studentName = profile['displayName'] as String? ?? '';
         newlyCreated = true;
       });
+
+      if (newlyCreated) {
+        unawaited(
+          InboxRepository(widget.db).notifyApplicationSubmitted(
+            organiserUid: organiserUid,
+            applicationId: _appRef.id,
+            jobId: widget.jobId,
+            jobTitle: jobTitle,
+            studentName: studentName,
+            senderUid: widget.uid,
+          ),
+        );
+      }
 
       if (newlyCreated && mounted) {
         final hook = JobDetailScreen.onApplicationSuccess;
@@ -316,7 +350,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: _jobRef.snapshots(),
+      key: ValueKey(_attempt),
+      stream: _jobStream,
       builder: (context, snapshot) {
         final job = snapshot.hasData && snapshot.data!.exists
             ? JobListing.fromFirestore(snapshot.data!)
@@ -324,7 +359,17 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
         if (job == null) {
           return Scaffold(
             appBar: AppBar(),
-            body: const Center(child: CircularProgressIndicator()),
+            body: snapshot.hasError
+                ? StateMessage.error(
+                    context: context,
+                    title: tr(
+                      context,
+                      en: 'Could not load this job',
+                      ms: 'Kerja ini gagal dimuatkan',
+                    ),
+                    onRetry: _retry,
+                  )
+                : const JobDetailSkeleton(),
           );
         }
 
@@ -339,102 +384,103 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: Text(
-              job.title.isEmpty
-                  ? tr(context, en: 'Job Details', ms: 'Butiran Kerja')
-                  : job.title,
-            ),
+            title: Text(tr(context, en: 'Job Details', ms: 'Butiran Kerja')),
           ),
           body: ListView(
             padding: const EdgeInsets.all(AppSpacing.medium),
             children: [
               Card(
-                elevation: 0,
-                color: scheme.surfaceContainerLow,
                 child: Padding(
                   padding: const EdgeInsets.all(AppSpacing.medium),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Chip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              switch (job.status) {
-                                'open' => tr(context, en: 'OPEN', ms: 'DIBUKA'),
-                                'closed' => tr(
-                                  context,
-                                  en: 'CLOSED',
-                                  ms: 'DITUTUP',
+                          IconTile(categoryIcon(job.categoryId), size: 54),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  job.title.isEmpty
+                                      ? tr(
+                                          context,
+                                          en: 'Untitled Job',
+                                          ms: 'Kerja Tanpa Tajuk',
+                                        )
+                                      : job.title,
+                                  style: Theme.of(context).textTheme.titleLarge,
                                 ),
-                                _ => tr(context, en: 'DRAFT', ms: 'DRAF'),
-                              },
+                                if ((job.organizerName ?? '').isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    job.organizerName!,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.medium),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          JobStatusPill(status: job.status),
                           if (job.isPremiumSnapshot ||
                               (widget.evaluation?.isOrganiserPremium ?? false))
-                            Chip(
-                              visualDensity: VisualDensity.compact,
-                              avatar: const Icon(
-                                Icons.workspace_premium,
-                                size: 16,
-                              ),
-                              label: Text(
-                                tr(
-                                  context,
-                                  en: 'Featured Organiser',
-                                  ms: 'Penganjur Pilihan',
-                                ),
+                            StatusPill(
+                              icon: Icons.workspace_premium,
+                              tone: Tone.premium,
+                              label: tr(
+                                context,
+                                en: 'Featured Organiser',
+                                ms: 'Penganjur Pilihan',
                               ),
                             ),
                           if (category != null)
-                            Chip(
-                              visualDensity: VisualDensity.compact,
-                              label: Text(category.label(context)),
+                            StatusPill(
+                              tone: Tone.neutral,
+                              label: category.label(context),
                             ),
                         ],
                       ),
-                      const SizedBox(height: AppSpacing.small),
-                      Text(
-                        job.title,
-                        style: Theme.of(context).textTheme.headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      if ((job.organizerName ?? '').isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          job.organizerName!,
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(color: scheme.primary),
-                        ),
-                      ],
-                      const SizedBox(height: AppSpacing.medium),
-                      Text(
-                        'RM ${job.payAmountRm.toStringAsFixed(2)} $payBasisLabel',
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const Divider(height: AppSpacing.large),
+                      const Divider(height: AppSpacing.extraLarge),
                       _DetailRow(
-                        icon: Icons.place_outlined,
-                        label: tr(context, en: 'Campus Venue', ms: 'Lokasi'),
+                        icon: Icons.payments_outlined,
+                        label: tr(context, en: 'Pay', ms: 'Bayaran'),
                         value:
-                            '${job.venue} (${venueObj.isOutdoor ? tr(context, en: 'Outdoor', ms: 'Luar') : tr(context, en: 'Indoor', ms: 'Dalam')})',
+                            'RM ${job.payAmountRm.toStringAsFixed(2)} $payBasisLabel',
+                        emphasized: true,
                       ),
                       _DetailRow(
                         icon: Icons.schedule,
                         label: tr(
                           context,
-                          en: 'Shift Time (MYT)',
-                          ms: 'Waktu Syif (MYT)',
+                          en: 'Work Period (MYT)',
+                          ms: 'Tempoh Kerja (MYT)',
                         ),
+                        value: friendlyMytShift(
+                          context,
+                          job.startsAt,
+                          job.endsAt,
+                        ),
+                      ),
+                      _DetailRow(
+                        icon: Icons.place_outlined,
+                        label: tr(context, en: 'Campus Venue', ms: 'Lokasi'),
                         value:
-                            '${formatMytDateTime(job.startsAt)} – ${formatMytDateTime(job.endsAt)}',
+                            '${job.venue} (${venueObj.isOutdoor ? tr(context, en: 'Outdoor', ms: 'Luar') : tr(context, en: 'Indoor', ms: 'Dalam')})',
                       ),
                       _DetailRow(
                         icon: Icons.hourglass_bottom,
@@ -443,7 +489,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                           en: 'Apply Before (MYT)',
                           ms: 'Tarikh Tutup (MYT)',
                         ),
-                        value: formatMytDateTime(job.deadlineAt),
+                        value: friendlyMytDateTime(context, job.deadlineAt),
                       ),
                       _DetailRow(
                         icon: Icons.people_outline,
@@ -452,9 +498,17 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                           en: 'Quota & Intake',
                           ms: 'Kuota & Pengambilan',
                         ),
-                        value:
-                            '${tr(context, en: 'Accepted', ms: 'Diterima')}: ${job.acceptedCount}/${job.requiredCount} · '
-                            '${tr(context, en: 'Applicants', ms: 'Pemohon')}: ${job.applicantCount}',
+                        // Students see only filled places; the applicant total
+                        // is for the organiser, since applications may exceed
+                        // the places while some are still to be rejected.
+                        value: widget.isOrganization
+                            ? '${tr(context, en: 'Accepted', ms: 'Diterima')}: ${job.acceptedCount}/${job.requiredCount} · '
+                                  '${tr(context, en: 'Applicants', ms: 'Pemohon')}: ${job.applicantCount}'
+                            : tr(
+                                context,
+                                en: '${job.acceptedCount}/${job.requiredCount} places filled · ${job.requiredCount - job.acceptedCount} left',
+                                ms: '${job.acceptedCount}/${job.requiredCount} tempat diisi · baki ${job.requiredCount - job.acceptedCount}',
+                              ),
                       ),
                     ],
                   ),
@@ -463,9 +517,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               const SizedBox(height: AppSpacing.medium),
               Text(
                 tr(context, en: 'Scope of Work', ms: 'Skop Tugas'),
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 6),
               Text(job.description),
@@ -477,9 +530,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                     en: 'Required Skills',
                     ms: 'Kemahiran Diperlukan',
                   ),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 6),
                 Wrap(
@@ -509,30 +561,13 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               if (!widget.isOrganization &&
                   (widget.evaluation?.requiresApplyWarning ?? false)) ...[
                 const SizedBox(height: AppSpacing.medium),
-                Card(
-                  elevation: 0,
-                  color: scheme.errorContainer,
-                  child: Padding(
-                    padding: const EdgeInsets.all(AppSpacing.medium),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.warning_amber_rounded,
-                          color: scheme.onErrorContainer,
-                        ),
-                        const SizedBox(width: AppSpacing.small),
-                        Expanded(
-                          child: Text(
-                            tr(
-                              context,
-                              en: 'Note: You have a schedule clash, missing skill, or unconfirmed timetable. Applying will prompt a confirmation dialog.',
-                              ms: 'Nota: Terdapat pertembungan kuliah, kekurangan kemahiran, atau jadual belum sah. Pengesahan tambahan akan dipaparkan semasa memohon.',
-                            ),
-                            style: TextStyle(color: scheme.onErrorContainer),
-                          ),
-                        ),
-                      ],
-                    ),
+                NoticeBanner(
+                  tone: Tone.danger,
+                  icon: Icons.warning_amber_rounded,
+                  message: tr(
+                    context,
+                    en: 'Note: You have a schedule clash, missing skill, or unconfirmed timetable. Applying will prompt a confirmation dialog.',
+                    ms: 'Nota: Terdapat pertembungan kuliah, kekurangan kemahiran, atau jadual belum sah. Pengesahan tambahan akan dipaparkan semasa memohon.',
                   ),
                 ),
               ],
@@ -540,7 +575,14 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
               (JobDetailScreen.externalServicesBuilder != null
                   ? JobDetailScreen.externalServicesBuilder!(context, job)
                   : JobExternalServicesCard(job: job)),
-              const SizedBox(height: AppSpacing.large),
+            ],
+          ),
+          bottomNavigationBar: _ActionBar(
+            children: [
+              if (_message != null) ...[
+                NoticeBanner(message: _message!),
+                const SizedBox(height: 12),
+              ],
               if (widget.isOrganization) ...[
                 FilledButton.icon(
                   onPressed: () => Navigator.push(
@@ -579,7 +621,7 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                 ],
               ] else
                 StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                  stream: _appRef.snapshots(),
+                  stream: _appStream,
                   builder: (context, appSnap) {
                     if (appSnap.hasError) {
                       return Text(
@@ -591,7 +633,9 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                       );
                     }
                     if (!appSnap.hasData) {
-                      return const LinearProgressIndicator();
+                      return const SkeletonShimmer(
+                        child: SkeletonBox(height: 50, radius: 12),
+                      );
                     }
                     if (appSnap.data!.exists) {
                       final status =
@@ -600,8 +644,8 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                       final statusText = switch (status) {
                         'accepted' => tr(
                           context,
-                          en: 'Application Accepted ✓',
-                          ms: 'Permohonan Diterima ✓',
+                          en: 'Application Accepted',
+                          ms: 'Permohonan Diterima',
                         ),
                         'rejected' => tr(
                           context,
@@ -614,22 +658,23 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                           ms: 'Permohonan Dihantar · Menunggu Keputusan Penganjur',
                         ),
                       };
-                      return Card(
-                        elevation: 0,
-                        color: status == 'accepted'
-                            ? Colors.green.shade100
-                            : status == 'rejected'
-                            ? scheme.errorContainer
-                            : scheme.secondaryContainer,
-                        child: Padding(
-                          padding: const EdgeInsets.all(AppSpacing.medium),
-                          child: Text(
-                            statusText,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
+                      return switch (status) {
+                        'accepted' => NoticeBanner(
+                          message: statusText,
+                          tone: Tone.success,
+                          icon: Icons.check_circle_outline,
                         ),
-                      );
+                        'rejected' => NoticeBanner(
+                          message: statusText,
+                          tone: Tone.danger,
+                          icon: Icons.cancel_outlined,
+                        ),
+                        _ => NoticeBanner(
+                          message: statusText,
+                          tone: Tone.warning,
+                          icon: Icons.hourglass_top_rounded,
+                        ),
+                      };
                     }
                     final open = job.isOpenForIntake(DateTime.now());
                     return FilledButton.icon(
@@ -653,18 +698,39 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
                     );
                   },
                 ),
-              if (_message != null) ...[
-                const SizedBox(height: AppSpacing.small),
-                Text(
-                  _message!,
-                  style: TextStyle(color: scheme.primary),
-                ),
-              ],
-              const SizedBox(height: AppSpacing.large),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+/// Keeps the primary action reachable without scrolling past the map.
+class _ActionBar extends StatelessWidget {
+  const _ActionBar({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        border: Border(top: BorderSide(color: scheme.outlineVariant)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -674,35 +740,51 @@ class _DetailRow extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
+    this.emphasized = false,
   });
 
   final IconData icon;
   final String label;
   final String value;
+  final bool emphasized;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
-        const SizedBox(width: 8),
-        Expanded(
-          child: RichText(
-            text: TextSpan(
-              style: Theme.of(context).textTheme.bodyMedium,
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IconTile(icon, size: 38),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextSpan(
-                  text: '$label: ',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                Text(
+                  label,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
-                TextSpan(text: value),
+                Text(
+                  value,
+                  style: emphasized
+                      ? textTheme.titleMedium?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w800,
+                        )
+                      : textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                ),
               ],
             ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
